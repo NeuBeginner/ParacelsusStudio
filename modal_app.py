@@ -241,6 +241,7 @@ vllm_image = (
             "TORCHINDUCTOR_CACHE_DIR": f"{VLLM_CACHE_DIR}/inductor",
             "TRITON_CACHE_DIR": f"{VLLM_CACHE_DIR}/triton",
             "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+            "ENABLE_GPU": "1" if ENABLE_GPU else "0",
         }
     )
 )
