@@ -14,19 +14,19 @@ export const MODEL_OPTIONS: ModelOption[] = [
     key: '26b-cpu',
     label: 'Эксперт',
     shortLabel: 'Эксперт',
-    compute: '16 vCPU · 32 ГБ RAM',
+    compute: '16 vCPU · 40 ГБ RAM',
     supportsImages: true,
     supportsAudio: false,
     description: 'Расширенная клиническая версия для сложных дифференциальных разборов.',
   },
   {
     key: 'e4b',
-    label: 'Эксперт с аудио',
-    shortLabel: 'Эксперт с аудио',
+    label: 'Эксперт с аудио (кашель, хрипы...)',
+    shortLabel: 'Эксперт с аудио (кашель, хрипы...)',
     compute: 'GPU L4 · Ускоренный режим',
     supportsImages: true,
     supportsAudio: true,
-    description: 'Быстрый мультимодальный режим: текст, DICOM/снимки и аудиозаписи.',
+    description: 'Быстрый мультимодальный режим: текст, DICOM/снимки и аудиозаписи (кашель, хрипы, дыхание).',
   },
   {
     key: '26b',
@@ -58,12 +58,12 @@ export function resolveModelOption(
   if (opt.key === 'e4b') {
     return {
       ...opt,
-      label: 'Эксперт с аудио',
-      shortLabel: 'Эксперт с аудио',
+      label: 'Эксперт с аудио (кашель, хрипы...)',
+      shortLabel: 'Эксперт с аудио (кашель, хрипы...)',
       compute: '8 vCPU · 16 ГБ RAM (CPU)',
       supportsAudio: false,
       description:
-        'Текстовые консультации и анализ изображений в CPU-режиме (аудио расшифровывается через Whisper).',
+        'Текстовые консультации и анализ изображений в CPU-режиме (для анализа аудио включите GPU).',
     };
   }
 

@@ -507,9 +507,12 @@ class _VllmRunnerMixin:
         )
 
         progress_state = {"pct": start_pct, "last_emit": 0.0}
+        startup_done = threading.Event()
         re_shard = re.compile(r"Loading\s+safetensors\s+checkpoint\s+shards:\s*(\d+)%", re.I)
 
         def _parse_vllm_line(line: str) -> None:
+            if startup_done.is_set():
+                return
             low = line.lower()
             now = time.monotonic()
             new_pct = progress_state["pct"]
@@ -535,7 +538,7 @@ class _VllmRunnerMixin:
                 new_pct = max(new_pct, 97.0)
                 stage = "Финальная проверка..."
 
-            if stage and (
+            if stage and not startup_done.is_set() and (
                 new_pct > progress_state["pct"] or (now - progress_state["last_emit"]) > 1.0
             ):
                 progress_state["pct"] = new_pct
@@ -548,7 +551,8 @@ class _VllmRunnerMixin:
                 line_stripped = line.rstrip("\n")
                 self._log_tail.append(line_stripped)
                 print(f"[vLLM] {line_stripped}", flush=True)
-                _parse_vllm_line(line_stripped)
+                if not startup_done.is_set():
+                    _parse_vllm_line(line_stripped)
 
         self._log_thread = threading.Thread(target=_pump_logs, daemon=True)
         self._log_thread.start()
@@ -557,6 +561,7 @@ class _VllmRunnerMixin:
         with httpx.Client(timeout=2.0) as client:
             while time.monotonic() < deadline:
                 if self._proc.poll() is not None:
+                    startup_done.set()
                     tail = "\n".join(self._log_tail)
                     _set_warmup_status(
                         self.model_key,
@@ -571,6 +576,7 @@ class _VllmRunnerMixin:
                 try:
                     r = client.get("http://127.0.0.1:8000/health")
                     if r.status_code == 200:
+                        startup_done.set()
                         print(f"[{self.gpu_name}] vLLM is ready.", flush=True)
                         try:
                             vllm_cache_vol.commit()
@@ -589,6 +595,7 @@ class _VllmRunnerMixin:
                     pass
                 time.sleep(0.5)
 
+        startup_done.set()
         tail = "\n".join(self._log_tail)
         self._stop_vllm()
         _set_warmup_status(
@@ -859,8 +866,11 @@ class _LlamaCpuMixin:
         attempts = [cmd]
 
         progress_state = {"pct": 68.0, "last_emit": 0.0}
+        startup_done = threading.Event()
 
         def _parse_llama_line(line: str) -> None:
+            if startup_done.is_set():
+                return
             low = line.lower()
             now = time.monotonic()
             new_pct = progress_state["pct"]
@@ -882,7 +892,7 @@ class _LlamaCpuMixin:
                 new_pct = max(new_pct, 97.0)
                 stage = "Финальная проверка..."
 
-            if stage and (
+            if stage and not startup_done.is_set() and (
                 new_pct > progress_state["pct"] or (now - progress_state["last_emit"]) > 1.0
             ):
                 progress_state["pct"] = new_pct
@@ -912,7 +922,8 @@ class _LlamaCpuMixin:
                     line_stripped = line.rstrip("\n")
                     self._log_tail.append(line_stripped)
                     print(f"[llama] {line_stripped}", flush=True)
-                    _parse_llama_line(line_stripped)
+                    if not startup_done.is_set():
+                        _parse_llama_line(line_stripped)
 
             self._log_thread = threading.Thread(target=_pump_logs, daemon=True)
             self._log_thread.start()
@@ -927,6 +938,7 @@ class _LlamaCpuMixin:
                     try:
                         r = client.get("http://127.0.0.1:8080/health")
                         if r.status_code == 200:
+                            startup_done.set()
                             print(f"[CPU] llama-server is ready ({self.model_label}).", flush=True)
                             _set_warmup_status(
                                 self.model_key,
@@ -953,6 +965,7 @@ class _LlamaCpuMixin:
                 )
                 if idx + 1 < len(attempts):
                     continue
+                startup_done.set()
                 tail = "\n".join(self._log_tail)
                 _set_warmup_status(
                     self.model_key,
@@ -965,6 +978,7 @@ class _LlamaCpuMixin:
                     f"llama-server exited early with code {self._proc.returncode}.\n{tail}"
                 )
 
+            startup_done.set()
             tail = "\n".join(self._log_tail)
             self._stop_llama()
             _set_warmup_status(
@@ -1491,6 +1505,7 @@ def upgrade_from_source(repo_url: str, branch: str = "main") -> dict[str, Any]:
     timeout=600,
     secrets=[auth_secret],
 )
+@modal.concurrent(max_inputs=32)
 @modal.asgi_app()
 def web_app():
     from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile

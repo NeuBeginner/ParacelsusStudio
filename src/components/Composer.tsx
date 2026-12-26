@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
+  AudioLines,
   Brain,
   ChevronDown,
   FileAudio,
@@ -12,10 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { MODEL_OPTIONS } from '../data/specialties';
-import {
-  transcribePcmWithBrowserWhisper,
-  transcribeWithBrowserWhisper,
-} from '../services/browserWhisper';
+import { transcribePcmWithBrowserWhisper } from '../services/browserWhisper';
 import {
   listAudioInputDevices,
   startPcmRecording,
@@ -56,6 +54,15 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Не удалось прочитать аудиозапись'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function levelToBarPercent(peak: number): number {
@@ -101,7 +108,8 @@ export function Composer({
   const [transcribeStatus, setTranscribeStatus] = useState('Расшифровка речи...');
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const [recording, setRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<'dictation' | 'audio' | null>(null);
+  const recording = recordingMode !== null;
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [liveMetrics, setLiveMetrics] = useState<LiveMicMetrics>({ peak: 0, rms: 0, maxPeak: 0 });
   const [activeMicLabel, setActiveMicLabel] = useState('');
@@ -121,9 +129,26 @@ export function Composer({
   const nativeAudioSupported = selectedModel.supportsAudio && (!backendConnected || gpuEnabled);
   const isBusy = uploading || transcribing;
   const canSend =
-    (text.trim().length > 0 || images.length > 0 || audios.length > 0) &&
+    (text.trim().length > 0 || images.length > 0 || (nativeAudioSupported && audios.length > 0)) &&
     !isBusy &&
     !recording;
+
+  useEffect(() => {
+    if (!nativeAudioSupported) {
+      if (audios.length > 0) {
+        setAudios([]);
+      }
+      if (recordingMode === 'audio') {
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        pcmSessionRef.current?.cancel().catch(() => {});
+        pcmSessionRef.current = null;
+        setRecordingMode(null);
+      }
+    }
+  }, [nativeAudioSupported, audios.length, recordingMode]);
 
   const refreshDevices = useCallback(async () => {
     const list = await listAudioInputDevices();
@@ -221,68 +246,37 @@ export function Composer({
   const handleAudioChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!files.length) return;
+    if (!files.length || !nativeAudioSupported) return;
     setUploading(true);
     setUploadError(null);
     try {
       const remaining = Math.max(0, 2 - audios.length);
       const batch = files.slice(0, remaining);
-      if (!nativeAudioSupported) {
-        setTranscribing(true);
-        for (const f of batch) {
-          let recognized = '';
-          if (backendConnected) {
-            setTranscribeStatus('Расшифровка речи...');
-            try {
-              const res = await transcribeMedicalAudio(f);
-              if (!res.endpointMissing) {
-                recognized = res.text;
-              }
-            } catch {
-              // fallback to browser Whisper
-            }
-          }
-          if (!recognized) {
-            recognized = await transcribeWithBrowserWhisper(f, (label) =>
-              setTranscribeStatus(label),
-            );
-          }
-          if (recognized) {
-            appendRecognizedText(recognized);
-          } else {
-            setUploadError('В аудиофайле не удалось распознать речь.');
-          }
-        }
-      } else {
-        const uploaded = await Promise.all(
-          batch.map((f) => uploadMedicalAudio(f, backendConnected)),
-        );
-        for (const item of uploaded) {
-          if (item.transcript && !nativeAudioSupported) {
-            appendRecognizedText(item.transcript);
-          } else {
-            setAudios((prev) => [...prev, item]);
-          }
-        }
-      }
+      const uploaded = await Promise.all(
+        batch.map((f) => uploadMedicalAudio(f, backendConnected)),
+      );
+      setAudios((prev) => [...prev, ...uploaded]);
     } catch (err) {
       setUploadError((err as Error).message || 'Не удалось обработать аудиофайл');
     } finally {
       setUploading(false);
-      setTranscribing(false);
     }
   };
 
-  const finishRecordingAndTranscribe = async () => {
+  const finishRecording = async (mode: 'dictation' | 'audio') => {
     stopTimer();
-    setRecording(false);
+    setRecordingMode(null);
 
     const session = pcmSessionRef.current;
     pcmSessionRef.current = null;
     if (!session) return;
 
-    setTranscribing(true);
-    setTranscribeStatus('Подготовка аудиосигнала...');
+    if (mode === 'audio') {
+      setUploading(true);
+    } else {
+      setTranscribing(true);
+      setTranscribeStatus('Подготовка аудиосигнала...');
+    }
     setUploadError(null);
 
     try {
@@ -290,7 +284,11 @@ export function Composer({
       setActiveTrackMuted(rec.trackMuted);
 
       if (rec.durationSec < 0.35 || rec.samples16k.length < 4000) {
-        setUploadError('Запись слишком короткая. Говорите хотя бы 1–2 секунды.');
+        setUploadError(
+          mode === 'audio'
+            ? 'Запись звука слишком короткая. Запишите хотя бы 1–2 секунды.'
+            : 'Запись слишком короткая. Говорите хотя бы 1–2 секунды.',
+        );
         return;
       }
 
@@ -301,6 +299,23 @@ export function Composer({
         setUploadError(
           `С микрофона «${rec.deviceLabel}» пришла тишина (peak ${rec.peak.toFixed(4)}, RMS ${rec.rms.toFixed(4)}).${muteNote} Выберите другой микрофон выше и попробуйте снова.`,
         );
+        return;
+      }
+
+      if (mode === 'audio') {
+        const dataUrl = await blobToDataUrl(rec.wavBlob);
+        const stamp = new Date().toLocaleTimeString('ru-RU', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        const clip: AudioAttachment = {
+          id: crypto.randomUUID(),
+          name: `Запись ${stamp}.wav`,
+          dataUrl,
+          durationSec: Number(rec.durationSec.toFixed(1)),
+        };
+        setAudios((prev) => [...prev, clip].slice(0, 2));
         return;
       }
 
@@ -338,15 +353,25 @@ export function Composer({
       }
     } catch (err) {
       setMicPickerOpen(true);
-      setUploadError((err as Error).message || 'Не удалось расшифровать запись.');
+      setUploadError(
+        (err as Error).message ||
+          (mode === 'audio' ? 'Не удалось сохранить аудиозапись.' : 'Не удалось расшифровать запись.'),
+      );
     } finally {
+      setUploading(false);
       setTranscribing(false);
     }
   };
 
-  const toggleRecording = async () => {
-    if (recording) {
-      await finishRecordingAndTranscribe();
+  const toggleRecording = async (mode: 'dictation' | 'audio') => {
+    if (recordingMode) {
+      if (recordingMode === mode) {
+        await finishRecording(mode);
+      }
+      return;
+    }
+
+    if (mode === 'audio' && (!nativeAudioSupported || audios.length >= 2)) {
       return;
     }
 
@@ -382,7 +407,7 @@ export function Composer({
           setActiveTrackMuted(pcmSessionRef.current.isTrackMuted());
         }
       }, 1000);
-      setRecording(true);
+      setRecordingMode(mode);
 
       // Permission is now granted — refresh device list so full OS microphone names appear
       const list = await refreshDevices();
@@ -454,17 +479,25 @@ export function Composer({
             {audios.map((aud) => (
               <div
                 key={aud.id}
-                className="relative flex items-center gap-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl px-2.5 py-2 pr-7 max-w-[220px]"
+                className="relative flex flex-col gap-1.5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl px-2.5 py-2 pr-7 max-w-[270px]"
               >
-                <FileAudio className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.75} />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                    {aud.name}
-                  </div>
-                  <div className="text-[11px] font-mono text-[var(--text-muted)]">
-                    {aud.durationSec != null ? `${aud.durationSec} с` : 'Аудио'}
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileAudio className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.75} />
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                      {aud.name}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                      {aud.durationSec != null ? `${aud.durationSec} с` : 'Аудио'}
+                    </div>
                   </div>
                 </div>
+                <audio
+                  controls
+                  preload="metadata"
+                  src={aud.dataUrl}
+                  className="h-7 w-[220px] max-w-full"
+                />
                 <button
                   type="button"
                   onClick={() => setAudios((prev) => prev.filter((item) => item.id !== aud.id))}
@@ -516,6 +549,9 @@ export function Composer({
         {/* Live PCM Recording Telemetry: duration, visual meter, real peak/RMS, active mic */}
         {recording && (
           <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--accent-soft-text)]">
+            <span className="font-medium text-[var(--text-primary)]">
+              {recordingMode === 'audio' ? 'Запись звука (WAV)' : 'Диктовка'}
+            </span>
             <span className="font-mono tabular-nums font-semibold">
               {formatDuration(recordSeconds)}
             </span>
@@ -593,41 +629,68 @@ export function Composer({
                 <span className="hidden sm:inline">Снимок / DICOM</span>
               </button>
 
-              <input
-                ref={audioInputRef}
-                type="file"
-                accept="audio/*"
-                onChange={handleAudioChange}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => audioInputRef.current?.click()}
-                disabled={isBusy || audios.length >= 2}
-                title={
-                  nativeAudioSupported
-                    ? 'Загрузить аудиофайл'
-                    : 'Загрузить аудиофайл и расшифровать речь в текст'
-                }
-                className="h-9 px-2.5 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
-              >
-                <FileAudio className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.75} />
-                <span className="hidden sm:inline">Аудио</span>
-              </button>
+              {nativeAudioSupported && (
+                <>
+                  <input
+                    ref={audioInputRef}
+                    type="file"
+                    accept="audio/*"
+                    onChange={handleAudioChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => audioInputRef.current?.click()}
+                    disabled={isBusy || recording || audios.length >= 2}
+                    title="Загрузить аудиофайл (кашель, хрипы, дыхание)"
+                    className="h-9 px-2.5 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    <FileAudio className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.75} />
+                    <span className="hidden sm:inline">Аудио</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRecording('audio')}
+                    disabled={
+                      isBusy ||
+                      recordingMode === 'dictation' ||
+                      (recordingMode !== 'audio' && audios.length >= 2)
+                    }
+                    title={
+                      recordingMode === 'audio'
+                        ? 'Остановить запись и прикрепить аудио для анализа'
+                        : 'Записать звук с микрофона напрямую для анализа (кашель, хрипы, дыхание)'
+                    }
+                    className={`h-9 px-2.5 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40 cursor-pointer ${
+                      recordingMode === 'audio'
+                        ? 'bg-[var(--danger-bg)] text-[var(--danger-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    <AudioLines
+                      className={`w-4 h-4 ${recordingMode === 'audio' ? '' : 'text-[var(--accent)]'}`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="hidden md:inline">
+                      {recordingMode === 'audio' ? 'Стоп' : 'Запись звука'}
+                    </span>
+                  </button>
+                </>
+              )}
 
               {/* Dictation + compact Microphone device selector */}
               <div className="inline-flex items-center rounded-lg">
                 <button
                   type="button"
-                  onClick={toggleRecording}
-                  disabled={isBusy}
+                  onClick={() => toggleRecording('dictation')}
+                  disabled={isBusy || recordingMode === 'audio'}
                   title={
-                    recording
+                    recordingMode === 'dictation'
                       ? 'Остановить запись и расшифровать речь'
                       : 'Голосовая диктовка (прямая PCM-запись и перевод в текст)'
                   }
                   className={`h-9 px-2.5 rounded-l-lg text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40 cursor-pointer ${
-                    recording
+                    recordingMode === 'dictation'
                       ? 'bg-[var(--danger-bg)] text-[var(--danger-text)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
                   }`}
@@ -638,7 +701,11 @@ export function Composer({
                     <Mic className="w-4 h-4" strokeWidth={1.75} />
                   )}
                   <span className="hidden md:inline">
-                    {recording ? 'Стоп' : transcribing ? 'Расшифровка...' : 'Диктовка'}
+                    {recordingMode === 'dictation'
+                      ? 'Стоп'
+                      : transcribing
+                        ? 'Расшифровка...'
+                        : 'Диктовка'}
                   </span>
                 </button>
                 <button
