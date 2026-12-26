@@ -1,0 +1,6 @@
+{
+  "name": "Парацельс Studio",
+  "description": "Клинический AI-ассистент для анализа симптомов, лабораторных анализов, медицинских изображений (DICOM, КТ, МРТ, рентген) и аудиозаписей по 35 медицинским направлениям.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

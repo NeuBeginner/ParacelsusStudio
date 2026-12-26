@@ -1,0 +1,295 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Manrope", system-ui, -apple-system, sans-serif;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-serif: "Libre Baskerville", Georgia, "Times New Roman", serif;
+}
+
+/* 1. Бирюзовая (Clinical Teal — default) */
+:root,
+:root[data-theme="teal"] {
+  color-scheme: light;
+  --bg-canvas: #F5F9F9;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #F9FDFD;
+  --bg-subtle: #EBF3F4;
+  --bg-muted-panel: #F8FBFC;
+
+  --border-subtle: #DAE6E8;
+  --border-soft: #ECF3F4;
+  --border-strong: #C2D4D8;
+
+  --text-primary: #0F2430;
+  --text-body: #1E3642;
+  --text-secondary: #435A66;
+  --text-muted: #677F8B;
+  --text-placeholder: #7C94A0;
+
+  --accent: #0D7A72;
+  --accent-hover: #0A635C;
+  --accent-contrast: #FFFFFF;
+  --accent-soft: #E7F5F4;
+  --accent-soft-hover: #D6ECEA;
+  --accent-soft-text: #0A5B54;
+  --accent-border: rgba(13, 122, 114, 0.45);
+  --accent-ring: rgba(13, 122, 114, 0.18);
+
+  --user-bubble-bg: #E8F5F4;
+  --user-bubble-border: #C5E2DF;
+
+  --danger-bg: #FEF2F2;
+  --danger-border: #FECACA;
+  --danger-text: #B91C1C;
+
+  --scrollbar-thumb: #C7D7DC;
+  --scrollbar-thumb-hover: #A4BCC4;
+
+  --medallion-ring-outer: rgba(13, 122, 114, 0.34);
+  --medallion-ring-inner: rgba(13, 122, 114, 0.56);
+  --medallion-glow: radial-gradient(circle at 50% 46%, rgba(13, 122, 114, 0.14) 0%, rgba(13, 122, 114, 0.04) 62%, transparent 100%);
+  --medallion-title: #2B4E54;
+  --medallion-dates: #648289;
+}
+
+/* 2. Синяя (Clinical Sapphire Blue) */
+:root[data-theme="blue"] {
+  color-scheme: light;
+  --bg-canvas: #F3F7FC;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #F8FBFF;
+  --bg-subtle: #E8F0FA;
+  --bg-muted-panel: #F6F9FE;
+
+  --border-subtle: #D5E2F1;
+  --border-soft: #E9F0F8;
+  --border-strong: #BACCE3;
+
+  --text-primary: #0F2138;
+  --text-body: #1E334D;
+  --text-secondary: #425975;
+  --text-muted: #667D99;
+  --text-placeholder: #7D93AE;
+
+  --accent: #1B5FA7;
+  --accent-hover: #144B87;
+  --accent-contrast: #FFFFFF;
+  --accent-soft: #E9F2FC;
+  --accent-soft-hover: #D8E7F9;
+  --accent-soft-text: #134882;
+  --accent-border: rgba(27, 95, 167, 0.45);
+  --accent-ring: rgba(27, 95, 167, 0.18);
+
+  --user-bubble-bg: #E9F2FC;
+  --user-bubble-border: #C4DBF5;
+
+  --danger-bg: #FEF2F2;
+  --danger-border: #FECACA;
+  --danger-text: #B91C1C;
+
+  --scrollbar-thumb: #C3D3E7;
+  --scrollbar-thumb-hover: #9EB7D6;
+
+  --medallion-ring-outer: rgba(27, 95, 167, 0.34);
+  --medallion-ring-inner: rgba(27, 95, 167, 0.56);
+  --medallion-glow: radial-gradient(circle at 50% 46%, rgba(27, 95, 167, 0.14) 0%, rgba(27, 95, 167, 0.04) 62%, transparent 100%);
+  --medallion-title: #2B486B;
+  --medallion-dates: #617B9B;
+}
+
+/* 3. Серая (Swiss Clinical Slate Gray) */
+:root[data-theme="gray"] {
+  color-scheme: light;
+  --bg-canvas: #F3F4F6;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #FAFAFB;
+  --bg-subtle: #EAECEF;
+  --bg-muted-panel: #F7F8F9;
+
+  --border-subtle: #DCDFE5;
+  --border-soft: #ECEEF2;
+  --border-strong: #C3C8D1;
+
+  --text-primary: #181D24;
+  --text-body: #272E37;
+  --text-secondary: #4B5563;
+  --text-muted: #6B7280;
+  --text-placeholder: #838B97;
+
+  --accent: #374151;
+  --accent-hover: #1F2937;
+  --accent-contrast: #FFFFFF;
+  --accent-soft: #ECEEF2;
+  --accent-soft-hover: #DFE3EA;
+  --accent-soft-text: #1F2937;
+  --accent-border: rgba(55, 65, 81, 0.42);
+  --accent-ring: rgba(55, 65, 81, 0.16);
+
+  --user-bubble-bg: #ECEEF2;
+  --user-bubble-border: #D4D8E0;
+
+  --danger-bg: #FEF2F2;
+  --danger-border: #FECACA;
+  --danger-text: #B91C1C;
+
+  --scrollbar-thumb: #C7CBD3;
+  --scrollbar-thumb-hover: #A4AAB6;
+
+  --medallion-ring-outer: rgba(55, 65, 81, 0.32);
+  --medallion-ring-inner: rgba(55, 65, 81, 0.52);
+  --medallion-glow: radial-gradient(circle at 50% 46%, rgba(55, 65, 81, 0.11) 0%, rgba(55, 65, 81, 0.03) 62%, transparent 100%);
+  --medallion-title: #374151;
+  --medallion-dates: #6B7280;
+}
+
+/* 4. Тёмная (Clinical Radiology Dark) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0D1419;
+  --bg-surface: #141F27;
+  --bg-surface-hover: #192630;
+  --bg-subtle: #1C2A34;
+  --bg-muted-panel: #111B22;
+
+  --border-subtle: #243642;
+  --border-soft: #1D2C36;
+  --border-strong: #314857;
+
+  --text-primary: #EDF4F7;
+  --text-body: #D6E3E9;
+  --text-secondary: #A2B8C4;
+  --text-muted: #7B95A4;
+  --text-placeholder: #688291;
+
+  --accent: #22A699;
+  --accent-hover: #2BBCAE;
+  --accent-contrast: #081A19;
+  --accent-soft: #142F30;
+  --accent-soft-hover: #1A3C3D;
+  --accent-soft-text: #6DE0D4;
+  --accent-border: rgba(34, 166, 153, 0.55);
+  --accent-ring: rgba(34, 166, 153, 0.24);
+
+  --user-bubble-bg: #153133;
+  --user-bubble-border: #214B4D;
+
+  --danger-bg: #2D161A;
+  --danger-border: #5E262E;
+  --danger-text: #FCA5A5;
+
+  --scrollbar-thumb: #2A3F4D;
+  --scrollbar-thumb-hover: #3B5668;
+
+  --medallion-ring-outer: rgba(112, 160, 198, 0.36);
+  --medallion-ring-inner: rgba(112, 160, 198, 0.58);
+  --medallion-glow: radial-gradient(circle at 50% 46%, rgba(92, 140, 178, 0.24) 0%, rgba(34, 58, 78, 0.12) 64%, transparent 100%);
+  --medallion-title: #8CA4B8;
+  --medallion-dates: #667E91;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-soft-text);
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stylized Paracelsus copperplate engraving treatments across all 4 themes */
+.paracelsus-portrait-img {
+  filter: grayscale(100%) contrast(1.15);
+  mix-blend-mode: multiply;
+}
+
+:root[data-theme="dark"] .paracelsus-portrait-img {
+  filter: grayscale(100%) invert(1) contrast(1.1);
+  mix-blend-mode: screen;
+}
+
+.paracelsus-medallion-disc {
+  background: var(--medallion-glow);
+}
+
+.paracelsus-medallion-img {
+  filter: grayscale(100%) contrast(1.16);
+  mix-blend-mode: multiply;
+  opacity: 0.9;
+  -webkit-mask-image: radial-gradient(circle at 50% 47%, #000 58%, rgba(0, 0, 0, 0.55) 78%, transparent 98%);
+  mask-image: radial-gradient(circle at 50% 47%, #000 58%, rgba(0, 0, 0, 0.55) 78%, transparent 98%);
+}
+
+:root[data-theme="dark"] .paracelsus-medallion-img {
+  filter: grayscale(100%) invert(1) contrast(1.12) brightness(0.92);
+  mix-blend-mode: screen;
+  opacity: 0.92;
+}
+
+.paracelsus-watermark-img {
+  filter: grayscale(100%) contrast(1.12);
+  mix-blend-mode: multiply;
+  opacity: 0.065;
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, #000 56%, transparent 96%);
+  mask-image: radial-gradient(circle at 50% 48%, #000 56%, transparent 96%);
+}
+
+:root[data-theme="blue"] .paracelsus-watermark-img {
+  opacity: 0.06;
+}
+
+:root[data-theme="gray"] .paracelsus-watermark-img {
+  opacity: 0.07;
+}
+
+:root[data-theme="dark"] .paracelsus-watermark-img {
+  filter: grayscale(100%) invert(1) contrast(1.08);
+  mix-blend-mode: screen;
+  opacity: 0.075;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
