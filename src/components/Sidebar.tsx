@@ -18,7 +18,6 @@ import {
 import { ALL_SPECIALTIES, MODEL_OPTIONS, resolveModelOption } from '../data/specialties';
 import type {
   ConsultationSession,
-  ModelKey,
   ModelSettings,
   ThemeId,
   VersionState,
@@ -424,32 +423,6 @@ export function Sidebar({
 
           {settingsOpen && (
             <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] space-y-3 px-1">
-              <div>
-                <label
-                  htmlFor="model-select"
-                  className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1"
-                >
-                  Режим Парацельс
-                </label>
-                <select
-                  id="model-select"
-                  value={settings.model}
-                  onChange={(e) =>
-                    onChangeSettings({ ...settings, model: e.target.value as ModelKey })
-                  }
-                  className="w-full h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
-                >
-                  {resolvedModels.map((opt) => (
-                    <option key={opt.key} value={opt.key}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-snug">
-                  {selectedModel.description}
-                </p>
-              </div>
-
               <button
                 type="button"
                 onClick={onWarmup}
@@ -493,10 +466,18 @@ export function Sidebar({
               <div>
                 <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)] mb-1">
                   <span>Макс. длина ответа</span>
-                  <span className="font-mono tabular-nums">{settings.maxTokens}</span>
+                  <span className="font-mono tabular-nums">
+                    {settings.model === '26b' && gpuEnabled
+                      ? settings.maxTokens
+                      : Math.min(settings.maxTokens, 4096)}
+                  </span>
                 </div>
                 <select
-                  value={settings.maxTokens}
+                  value={
+                    settings.model === '26b' && gpuEnabled
+                      ? settings.maxTokens
+                      : Math.min(settings.maxTokens, 4096)
+                  }
                   onChange={(e) =>
                     onChangeSettings({ ...settings, maxTokens: Number(e.target.value) })
                   }
@@ -505,7 +486,20 @@ export function Sidebar({
                   <option value={1024}>1024 токенов</option>
                   <option value={2048}>2048 токенов</option>
                   <option value={4096}>4096 токенов</option>
+                  {settings.model === '26b' && gpuEnabled && (
+                    <>
+                      <option value={8192}>8192 токенов</option>
+                      <option value={16384}>16384 токенов</option>
+                    </>
+                  )}
                 </select>
+                <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Контекстное окно:{' '}
+                  <span className="font-mono tabular-nums">
+                    {settings.model === '26b' && gpuEnabled ? '32 768' : '8 192'}
+                  </span>{' '}
+                  токенов
+                </div>
               </div>
             </div>
           )}

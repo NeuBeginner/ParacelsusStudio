@@ -560,12 +560,14 @@ export default function App() {
           enableThinking={settings.enableThinking}
           backendConnected={backendConnected}
           gpuEnabled={gpuEnabled}
+          warmupStatus={warmupStatus}
           isStreaming={isStreaming}
           placeholder={
             !showingCatalog && activeSession?.specialtyName
               ? `Задайте вопрос по профилю «${activeSession.specialtyName}» или приложите анализы / снимки...`
               : 'Опишите симптомы, вставьте результаты анализов или прикрепите снимок (DICOM, PNG, JPG)...'
           }
+          onChangeModel={(model) => setSettings((prev) => ({ ...prev, model }))}
           onToggleThinking={() =>
             setSettings((prev) => ({ ...prev, enableThinking: !prev.enableThinking }))
           }

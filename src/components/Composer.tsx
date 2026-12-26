@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type Keyboa
 import {
   AudioLines,
   Brain,
+  Check,
   ChevronDown,
+  Cpu,
   FileAudio,
   ImagePlus,
   Loader2,
@@ -12,7 +14,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { MODEL_OPTIONS } from '../data/specialties';
+import { MODEL_OPTIONS, resolveModelOption } from '../data/specialties';
 import { transcribePcmWithBrowserWhisper } from '../services/browserWhisper';
 import {
   listAudioInputDevices,
@@ -26,7 +28,7 @@ import {
   uploadMedicalAudio,
   uploadMedicalImage,
 } from '../services/paracelsusApi';
-import type { AudioAttachment, ImageAttachment, ModelKey } from '../types';
+import type { AudioAttachment, ImageAttachment, ModelKey, WarmupStatus } from '../types';
 
 const STORAGE_MIC_DEVICE_KEY = 'paracelsus_mic_device_v1';
 
@@ -78,8 +80,10 @@ interface ComposerProps {
   enableThinking: boolean;
   backendConnected: boolean;
   gpuEnabled?: boolean;
+  warmupStatus?: WarmupStatus | null;
   isStreaming: boolean;
   placeholder?: string;
+  onChangeModel: (model: ModelKey) => void;
   onToggleThinking: () => void;
   onSend: (payload: {
     text: string;
@@ -94,8 +98,10 @@ export function Composer({
   enableThinking,
   backendConnected,
   gpuEnabled = false,
+  warmupStatus = null,
   isStreaming,
   placeholder = 'Опишите симптомы, вставьте результаты анализов или прикрепите снимок (DICOM, PNG, JPG)...',
+  onChangeModel,
   onToggleThinking,
   onSend,
   onStop,
@@ -118,20 +124,47 @@ export function Composer({
   const [micDevices, setMicDevices] = useState<AudioInputDeviceOption[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(loadSavedMicDeviceId);
   const [micPickerOpen, setMicPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
   const pcmSessionRef = useRef<ActivePcmSession | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  const selectedModel = MODEL_OPTIONS.find((m) => m.key === modelKey) || MODEL_OPTIONS[0];
+  const resolvedModels = MODEL_OPTIONS.map((opt) =>
+    resolveModelOption(
+      opt,
+      gpuEnabled,
+      opt.key === modelKey && warmupStatus?.model === opt.key ? warmupStatus.gpu : undefined,
+    ),
+  );
+  const selectedModel = resolvedModels.find((m) => m.key === modelKey) || resolvedModels[0];
   const nativeAudioSupported = selectedModel.supportsAudio && (!backendConnected || gpuEnabled);
   const isBusy = uploading || transcribing;
   const canSend =
     (text.trim().length > 0 || images.length > 0 || (nativeAudioSupported && audios.length > 0)) &&
     !isBusy &&
     !recording;
+
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setModelPickerOpen(false);
+      }
+    };
+    const handleEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setModelPickerOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [modelPickerOpen]);
 
   useEffect(() => {
     if (!nativeAudioSupported) {
@@ -608,7 +641,7 @@ export function Composer({
             className="w-full resize-none bg-transparent px-2 py-1 text-[14.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none max-h-40"
           />
 
-          <div className="mt-1.5 pt-2 border-t border-[var(--border-soft)] flex items-center justify-between gap-2">
+          <div className="mt-1.5 pt-2 border-t border-[var(--border-soft)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1 flex-wrap">
               <input
                 ref={imageInputRef}
@@ -749,28 +782,106 @@ export function Composer({
               </button>
             </div>
 
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={onStop}
-                className="h-9 px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-surface)] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-opacity hover:opacity-90 cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Остановить</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSend}
-                disabled={!canSend}
-                className="h-9 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-[var(--accent-contrast)] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" strokeWidth={2} />
-                <span>
-                  {uploading ? 'Загрузка...' : transcribing ? 'Расшифровка...' : 'Отправить'}
-                </span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              {/* Inline Model / Mode Selector */}
+              <div ref={modelPickerRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setModelPickerOpen((v) => !v)}
+                  aria-haspopup="listbox"
+                  aria-expanded={modelPickerOpen}
+                  aria-label={`Режим Парацельс: ${selectedModel.label}`}
+                  title={`${selectedModel.label} · ${selectedModel.compute}`}
+                  className={`h-9 px-2.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-1.5 max-w-[205px] sm:max-w-[240px] transition-colors cursor-pointer ${
+                    modelPickerOpen
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-soft-text)]'
+                      : 'bg-[var(--bg-muted-panel)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Cpu className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">{selectedModel.shortLabel}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
+                      modelPickerOpen ? 'rotate-180' : ''
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                </button>
+
+                {modelPickerOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Выбор режима Парацельс"
+                    className="absolute right-0 bottom-full mb-2 w-[300px] sm:w-[320px] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xl p-1.5 z-40 space-y-0.5"
+                  >
+                    <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      Режим Парацельс
+                    </div>
+                    {resolvedModels.map((opt) => {
+                      const active = opt.key === modelKey;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => {
+                            onChangeModel(opt.key);
+                            setModelPickerOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-text)]'
+                              : 'hover:bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-semibold leading-snug">
+                              {opt.label}
+                            </div>
+                            <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
+                              {opt.compute}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug mt-0.5">
+                              {opt.description}
+                            </div>
+                          </div>
+                          {active && (
+                            <Check
+                              className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5"
+                              strokeWidth={2}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  className="h-9 px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-surface)] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-opacity hover:opacity-90 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Остановить</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSend}
+                  disabled={!canSend}
+                  className="h-9 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-[var(--accent-contrast)] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" strokeWidth={2} />
+                  <span>
+                    {uploading ? 'Загрузка...' : transcribing ? 'Расшифровка...' : 'Отправить'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -2207,7 +2207,8 @@ def web_app():
         model_key = str(body.get("model", "e4b-cpu")).lower()
         enable_thinking = bool(body.get("enable_thinking", True))
         temperature = float(body.get("temperature", 0.3))
-        max_tokens = int(body.get("max_tokens", 2048))
+        max_tokens_cap = 16384 if (model_key == "26b" and ENABLE_GPU and MedGemma26B is not None) else 4096
+        max_tokens = max(128, min(int(body.get("max_tokens", 2048)), max_tokens_cap))
         system_prompt = DEFAULT_SYSTEM_PROMPT.strip()
         raw_messages = body.get("messages") or []
 
