@@ -201,7 +201,7 @@ export default function App() {
         model: settings.model,
         state: 'error',
         progress: 0,
-        stage: 'Ошибка прогрева',
+        stage: 'Ошибка предзагрузки',
         detail: (err as Error).message,
       });
     }

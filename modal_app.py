@@ -464,7 +464,7 @@ class _VllmRunnerMixin:
             self.model_key,
             "warming",
             start_pct,
-            "Загрузка весов в GPU...",
+            "Загрузка модели...",
             "Из локального кэша" if was_cached else "Инициализация",
         )
 
@@ -512,8 +512,8 @@ class _VllmRunnerMixin:
         progress_state: dict[str, Any] = {
             "pct": float(start_pct),
             "last_emit": time.monotonic(),
-            "stage": "Загрузка весов в GPU...",
-            "detail": "Из локального кэша" if was_cached else "Веса готовы",
+            "stage": "Загрузка модели...",
+            "detail": "Из локального кэша" if was_cached else "Файлы подготовлены",
         }
         startup_done = threading.Event()
         re_shard = re.compile(r"Loading\s+safetensors\s+checkpoint\s+shards:\s*(\d+)%", re.I)
@@ -551,36 +551,36 @@ class _VllmRunnerMixin:
             if m_shard:
                 frac = int(m_shard.group(1)) / 100.0
                 new_pct = max(new_pct, 54.0 + 28.0 * frac)
-                stage = "Загрузка весов в GPU..."
-                detail = f"Шарды модели: {m_shard.group(1)}%"
+                stage = "Загрузка модели..."
+                detail = f"Чтение данных: {m_shard.group(1)}%"
             elif "vllm api server" in low or "starting vllm" in low:
                 new_pct = max(new_pct, 47.0)
-                stage = "Запуск движка GPU..."
-                detail = "Инициализация сервера"
+                stage = "Запуск сервиса..."
+                detail = "Инициализация модулей"
             elif "resolved architecture" in low or "initializing a v1" in low or "initializing an llm" in low:
                 new_pct = max(new_pct, 49.0)
-                stage = "Инициализация архитектуры..."
-                detail = "Подготовка мультимодального графа"
+                stage = "Инициализация модели..."
+                detail = "Подготовка структуры"
             elif "starting worker" in low or "cuda" in low or "multiprocess" in low:
                 new_pct = max(new_pct, 51.0)
-                stage = "Подготовка GPU-воркера..."
-                detail = "Инициализация CUDA"
+                stage = "Подготовка рабочей среды..."
+                detail = "Запуск обработчика"
             elif "loading weights" in low or "starting to load model" in low:
                 new_pct = max(new_pct, 54.0)
-                stage = "Загрузка весов в GPU..."
-                detail = "Чтение тензоров в VRAM"
+                stage = "Загрузка модели..."
+                detail = "Чтение параметров"
             elif "model loading took" in low:
                 new_pct = max(new_pct, 84.0)
-                stage = "Веса загружены в VRAM"
-                detail = "Настройка памяти"
+                stage = "Модель загружена"
+                detail = "Настройка контекста"
             elif "memory profiling" in low or "profiling" in low:
                 new_pct = max(new_pct, 87.0)
-                stage = "Профилирование памяти GPU..."
+                stage = "Оптимизация работы..."
                 detail = "Расчёт буферов"
             elif "init engine" in low or "kv cache" in low:
                 new_pct = max(new_pct, 91.0)
-                stage = "Выделение KV-кэша..."
-                detail = "Подготовка контекста"
+                stage = "Подготовка контекста..."
+                detail = "Настройка диалога"
             elif "application startup complete" in low or "uvicorn running" in low:
                 new_pct = max(new_pct, 97.0)
                 stage = "Финальная проверка..."
@@ -653,28 +653,24 @@ class _VllmRunnerMixin:
 
                     if vram and vram[1] > 0:
                         used_mb, total_mb = vram
-                        used_gb = used_mb / 1024.0
-                        total_gb = total_mb / 1024.0
                         if used_mb >= 400:
-                            # Map VRAM fill ratio (up to ~88% target util) smoothly onto 52%..93%
                             fill_ratio = min(1.0, used_mb / max(1.0, total_mb * 0.85))
                             vram_pct = 52.0 + 38.0 * fill_ratio
                             if vram_pct > cur_pct and cur_pct < 95.0:
                                 cur_pct = min(94.0, vram_pct)
                             if cur_pct < 84.0:
-                                stage_now = "Загрузка весов в GPU..."
+                                stage_now = "Загрузка модели..."
                             elif cur_pct < 95.0:
-                                stage_now = "Подготовка памяти GPU..."
-                            detail_now = f"VRAM {used_gb:.1f} / {total_gb:.0f} ГБ"
+                                stage_now = "Подготовка контекста..."
+                            detail_now = f"Подготовлено {int(round(fill_ratio * 100))}% · {elapsed_boot} с"
                         else:
-                            # Pre-VRAM Python / CUDA engine init
                             if cur_pct < 52.0:
                                 cur_pct = min(52.0, max(cur_pct, 45.0 + min(6.0, elapsed_boot * 0.25)))
-                            stage_now = "Инициализация движка GPU..."
-                            detail_now = f"Запуск CUDA · {elapsed_boot} с"
+                            stage_now = "Инициализация ассистента..."
+                            detail_now = f"Подготовка модулей · {elapsed_boot} с"
                     else:
                         if cur_pct < 52.0:
-                            cur_pct = min(52.0, max(cur_pct, 45.0 + min(6.0, elapsed_boot * 0.2)))
+                            cur_pct = min(52.0, max(cur_pct, 45.0 + min(6.0, elapsed_boot * 0.25)))
                         detail_now = f"Идёт инициализация · {elapsed_boot} с"
 
                     progress_state["pct"] = cur_pct
@@ -967,7 +963,7 @@ class _LlamaCpuMixin:
         local_dir.mkdir(parents=True, exist_ok=True)
 
         model_path, mmproj_path = self._ensure_gguf_files(local_dir)
-        _set_warmup_status(self.model_key, "warming", 68, "Загрузка весов в RAM...", "")
+        _set_warmup_status(self.model_key, "warming", 68, "Загрузка модели...", "")
 
         # llama.cpp b13718 rejects --no-mmap; launch with standard supported flags
         server_bin = "/opt/llama/llama-server"
@@ -1008,13 +1004,13 @@ class _LlamaCpuMixin:
 
             if "loaded meta data" in low or "loading model" in low:
                 new_pct = max(new_pct, 74.0)
-                stage = "Чтение структуры весов..."
+                stage = "Чтение структуры модели..."
             elif "load_tensors" in low or "loaded tensors" in low:
                 new_pct = max(new_pct, 82.0)
-                stage = "Загрузка весов в RAM..."
+                stage = "Загрузка модели..."
             elif "kv self size" in low or "create_memory" in low or "llama_context" in low:
                 new_pct = max(new_pct, 88.0)
-                stage = "Подготовка памяти..."
+                stage = "Подготовка контекста..."
             elif "clip_model_load" in low or "mmproj" in low or "mtmd" in low:
                 new_pct = max(new_pct, 93.0)
                 stage = "Подключение модуля снимков..."
@@ -1160,9 +1156,9 @@ class _LlamaCpuMixin:
             yield {
                 "type": "content",
                 "delta": (
-                    "Аудиозапись получена, но текущий CPU-режим не поддерживает прямое "
-                    "распознавание аудиофайлов. Используйте кнопку **«Диктовка»** для перевода "
-                    "речи в текст или включите GPU (`ENABLE_GPU=1`) для анализа аудиозаписей."
+                    "Аудиозапись получена, но прямой анализ звука доступен только в режиме "
+                    "**«Эксперт с аудио (кашель, хрипы...)»**. Вы можете переключить режим "
+                    "в панели ввода или воспользоваться кнопкой **«Диктовка»** для перевода речи в текст."
                 ),
             }
             yield {"type": "done"}
@@ -2164,7 +2160,7 @@ def web_app():
                             "error",
                             data.get("progress", 0),
                             "Превышено время запуска",
-                            "Нажмите «Прогреть ассистента» повторно",
+                            "Нажмите «Предзагрузка базы данных» повторно",
                         )
                 except Exception as exc:
                     err_name = type(exc).__name__
@@ -2193,10 +2189,7 @@ def web_app():
             data["step"] = int(data.get("step") or step)
             data["total_steps"] = int(data.get("total_steps") or total_steps)
             if pct < 10 and (now - started_at) >= 60:
-                if eff_key in ("e4b", "26b") and ENABLE_GPU:
-                    data["detail"] = "Ожидание свободной карты в Modal — контейнер ещё не запущен"
-                else:
-                    data["detail"] = "Ожидание запуска контейнера в Modal — ресурсы выделяются"
+                data["detail"] = "Ожидание выделения ресурсов — запуск продолжается"
 
         return data
 
@@ -2258,12 +2251,11 @@ def web_app():
 
             def _audio_notice_gen():
                 msg_text = (
-                    "Аудиозапись получена, но сейчас сервер работает в **CPU-режиме** "
-                    "(`ENABLE_GPU=0`), который не поддерживает прямое распознавание аудиофайлов.\n\n"
+                    "Аудиозапись получена, но прямой анализ аудиофайлов сейчас недоступен "
+                    "в выбранном режиме.\n\n"
                     "Чтобы продиктовать жалобы и сразу получить разбор, нажмите кнопку "
-                    "**«Диктовка»** — речь преобразуется в текст в поле ввода и отправится "
-                    "любой модели. Для прямого анализа аудиофайлов (кашель, дыхание, хрипы) "
-                    "нужно включить GPU (`ENABLE_GPU=1`) и выбрать **«Эксперт с аудио (кашель, хрипы...)»**."
+                    "**«Диктовка»** — речь преобразуется в текст в поле ввода. Для прямого "
+                    "анализа кашля, дыхания и хрипов выберите режим **«Эксперт с аудио (кашель, хрипы...)»**."
                 )
                 yield f"data: {json.dumps({'type': 'content', 'delta': msg_text}, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"

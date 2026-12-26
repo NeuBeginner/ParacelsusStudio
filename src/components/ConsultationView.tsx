@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
   ArrowUpRight,
   Check,
@@ -151,7 +152,13 @@ function LiveStreamStatus({
   );
 }
 
-function AssistantMessageCard({ message }: { message: ChatMessage }) {
+function AssistantMessageCard({
+  message,
+  onPauseAutoScroll,
+}: {
+  message: ChatMessage;
+  onPauseAutoScroll?: () => void;
+}) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -239,7 +246,12 @@ function AssistantMessageCard({ message }: { message: ChatMessage }) {
             </span>
           </button>
           {thinkingOpen && (
-            <div className="px-3.5 pb-3 pt-1 border-t border-[var(--border-soft)] text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
+            <div
+              onMouseDown={(e) => {
+                if (e.button === 0) onPauseAutoScroll?.();
+              }}
+              className="px-3.5 pb-3 pt-1 border-t border-[var(--border-soft)] text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap"
+            >
               {message.thinking}
             </div>
           )}
@@ -247,7 +259,15 @@ function AssistantMessageCard({ message }: { message: ChatMessage }) {
       )}
 
       {/* Main Clinical Answer */}
-      {message.text && <ClinicalMarkdown content={message.text} />}
+      {message.text && (
+        <div
+          onMouseDown={(e) => {
+            if (e.button === 0) onPauseAutoScroll?.();
+          }}
+        >
+          <ClinicalMarkdown content={message.text} />
+        </div>
+      )}
 
       {/* Error State */}
       {message.error && (
@@ -283,16 +303,101 @@ export function ConsultationView({
   onSelectStarterPrompt,
   onBackToCatalog,
 }: ConsultationViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const autoScrollPausedRef = useRef(false);
+  const prevMessageCountRef = useRef(session.messages.length);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+
   const specialty = session.specialtyId ? SPECIALTY_BY_ID[session.specialtyId] : null;
   const profile = specialty ? PROFILE_BY_ID[specialty.profileId] : null;
+  const lastMessage = session.messages[session.messages.length - 1];
+  const isStreaming = Boolean(lastMessage?.isStreaming);
 
+  const getScrollContainer = useCallback((): HTMLElement | null => {
+    return (rootRef.current?.closest('main') as HTMLElement | null) ?? null;
+  }, []);
+
+  const pauseAutoScroll = useCallback(() => {
+    if (!autoScrollPausedRef.current) {
+      autoScrollPausedRef.current = true;
+      setAutoScrollPaused(true);
+    }
+    const container = getScrollContainer();
+    if (container) {
+      // Immediately cancel any ongoing smooth scroll animation
+      container.scrollTop = container.scrollTop;
+    }
+  }, [getScrollContainer]);
+
+  const resumeAutoScroll = useCallback(() => {
+    autoScrollPausedRef.current = false;
+    setAutoScrollPaused(false);
+    const container = getScrollContainer();
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [getScrollContainer]);
+
+  // Reset pause when switching consultations
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [session.messages.length, session.messages[session.messages.length - 1]?.text]);
+    autoScrollPausedRef.current = false;
+    setAutoScrollPaused(false);
+    prevMessageCountRef.current = session.messages.length;
+  }, [session.id]);
+
+  // Pause auto-scroll on mouse wheel (down or up) or touch drag
+  useEffect(() => {
+    const container = getScrollContainer();
+    if (!container) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY !== 0) {
+        pauseAutoScroll();
+      }
+    };
+    const handleTouchMove = () => {
+      pauseAutoScroll();
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: true });
+    container.addEventListener('touchmove', handleTouchMove, { passive: true });
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('touchmove', handleTouchMove);
+    };
+  }, [getScrollContainer, pauseAutoScroll]);
+
+  // Resume following automatically when a new message is added (e.g., user sends a prompt)
+  useEffect(() => {
+    if (session.messages.length > prevMessageCountRef.current) {
+      autoScrollPausedRef.current = false;
+      setAutoScrollPaused(false);
+      const container = getScrollContainer();
+      if (container) {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      } else {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+    prevMessageCountRef.current = session.messages.length;
+  }, [session.messages.length, getScrollContainer]);
+
+  // Follow streamed tokens only while auto-scroll is not paused by user
+  useEffect(() => {
+    if (autoScrollPausedRef.current) return;
+    const container = getScrollContainer();
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [lastMessage?.text, lastMessage?.thinking, getScrollContainer]);
 
   return (
-    <div className="w-full max-w-[920px] mx-auto px-5 sm:px-8 pt-6 pb-8">
+    <div ref={rootRef} className="w-full max-w-[920px] mx-auto px-5 sm:px-8 pt-6 pb-8">
       {/* Specialty Clinical Context Panel */}
       {specialty && (
         <section className="mb-6 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 sm:p-6">
@@ -435,10 +540,27 @@ export function ConsultationView({
               </div>
             </div>
           ) : (
-            <AssistantMessageCard key={msg.id} message={msg} />
+            <AssistantMessageCard
+              key={msg.id}
+              message={msg}
+              onPauseAutoScroll={msg.isStreaming ? pauseAutoScroll : undefined}
+            />
           ),
         )}
       </div>
+
+      {isStreaming && autoScrollPaused && (
+        <div className="sticky bottom-4 mt-3 flex justify-end pointer-events-none z-20">
+          <button
+            type="button"
+            onClick={resumeAutoScroll}
+            className="pointer-events-auto h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)] shadow-md text-[12px] font-medium text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={2} />
+            <span>К концу ответа</span>
+          </button>
+        </div>
+      )}
 
       <div ref={bottomRef} />
     </div>

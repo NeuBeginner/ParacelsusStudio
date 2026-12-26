@@ -4,13 +4,13 @@ import {
   Brain,
   Check,
   ChevronDown,
-  Cpu,
   FileAudio,
   ImagePlus,
   Loader2,
   Mic,
   MicOff,
   Send,
+  SlidersHorizontal,
   Square,
   X,
 } from 'lucide-react';
@@ -791,14 +791,14 @@ export function Composer({
                   aria-haspopup="listbox"
                   aria-expanded={modelPickerOpen}
                   aria-label={`Режим Парацельс: ${selectedModel.label}`}
-                  title={`${selectedModel.label} · ${selectedModel.compute}`}
+                  title={`${selectedModel.label} — ${selectedModel.description}`}
                   className={`h-9 px-2.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-1.5 max-w-[205px] sm:max-w-[240px] transition-colors cursor-pointer ${
                     modelPickerOpen
                       ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-soft-text)]'
                       : 'bg-[var(--bg-muted-panel)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)]'
                   }`}
                 >
-                  <Cpu className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.75} />
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{selectedModel.shortLabel}</span>
                   <ChevronDown
                     className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
@@ -838,9 +838,6 @@ export function Composer({
                           <div className="min-w-0">
                             <div className="text-[13px] font-semibold leading-snug">
                               {opt.label}
-                            </div>
-                            <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
-                              {opt.compute}
                             </div>
                             <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug mt-0.5">
                               {opt.description}

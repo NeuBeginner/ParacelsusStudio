@@ -4,7 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Cpu,
+  Database,
   History,
   LayoutGrid,
   Loader2,
@@ -28,7 +28,7 @@ import { ThemeSwitcher } from './ThemeSwitcher';
 
 const WARMUP_TOTAL_STEPS = 4;
 
-function getWarmupStepInfo(progress: number, isGpu: boolean, explicitStep?: number) {
+function getWarmupStepInfo(progress: number, explicitStep?: number) {
   const step =
     explicitStep && explicitStep >= 1 && explicitStep <= WARMUP_TOTAL_STEPS
       ? explicitStep
@@ -40,19 +40,12 @@ function getWarmupStepInfo(progress: number, isGpu: boolean, explicitStep?: numb
             ? 3
             : 4;
 
-  const titles = isGpu
-    ? [
-        'Выделение контейнера / GPU',
-        'Проверка / загрузка весов',
-        'Загрузка весов в GPU / VRAM',
-        'Прогрев памяти / KV-кэш',
-      ]
-    : [
-        'Выделение контейнера / CPU',
-        'Проверка / загрузка весов',
-        'Загрузка весов в RAM',
-        'Прогрев памяти / KV-кэш',
-      ];
+  const titles = [
+    'Запуск сервиса',
+    'Подготовка модели',
+    'Загрузка знаний',
+    'Финальная настройка',
+  ];
 
   return {
     step,
@@ -75,16 +68,6 @@ function formatFreshness(secondsAgo: number): string {
   const mins = Math.floor(safe / 60);
   const rem = safe % 60;
   return rem > 0 ? `${mins} мин ${rem} с назад` : `${mins} мин назад`;
-}
-
-function compactDeviceBadge(rawLabel?: string, fallbackCompute?: string): string {
-  const src = (rawLabel || fallbackCompute || '').trim();
-  if (!src) return 'CPU';
-  if (/a100/i.test(src)) return 'GPU A100-80GB';
-  if (/\bl4\b/i.test(src)) return 'GPU L4';
-  if (/\bgpu\b/i.test(src)) return src;
-  if (/\bcpu\b/i.test(src)) return 'CPU';
-  return src;
 }
 
 interface SidebarProps {
@@ -171,11 +154,8 @@ export function Sidebar({
     return () => window.clearInterval(id);
   }, [isWarming, settings.model]);
 
-  const warmupDeviceBadge = compactDeviceBadge(warmupStatus?.gpu, selectedModel.compute);
-  const isGpuWarmup = /\bgpu\b/i.test(warmupDeviceBadge);
   const warmupStep = getWarmupStepInfo(
     warmupStatus?.progress ?? 0,
-    isGpuWarmup,
     warmupStatus?.step,
   );
   const warmupStartedAt =
@@ -189,9 +169,7 @@ export function Sidebar({
   const isLongColdStartWait = isWarming && (warmupStatus?.progress ?? 0) < 10 && elapsedWarmupSec >= 60;
   const rawDetail = (warmupStatus?.detail || '').trim();
   const warmupDetailText = isLongColdStartWait
-    ? isGpuWarmup
-      ? 'Ожидание свободной карты в Modal — контейнер ещё не запущен'
-      : 'Ожидание запуска контейнера в Modal — ресурсы выделяются'
+    ? 'Ожидание выделения ресурсов — запуск продолжается'
     : !rawDetail
       ? warmupStep.title
       : rawDetail.length <= 28 && !rawDetail.toLowerCase().includes(warmupStep.title.toLowerCase())
@@ -342,7 +320,7 @@ export function Sidebar({
                 {isWarming
                   ? `${warmupStatus.stage} (${warmupStatus.progress}%)`
                   : isReady
-                    ? `Готов · ${warmupStatus.gpu || selectedModel.compute}`
+                    ? 'Готов к работе'
                     : isError
                       ? 'Ошибка запуска'
                       : selectedModel.compute}
@@ -365,7 +343,7 @@ export function Sidebar({
                   <span aria-hidden="true" className="text-[var(--text-muted)]">
                     ·
                   </span>
-                  <span className="text-[var(--text-muted)] truncate">{warmupDeviceBadge}</span>
+                  <span className="text-[var(--text-muted)] truncate">{warmupStep.title}</span>
                 </div>
                 <span className="font-mono tabular-nums text-[var(--text-primary)] shrink-0">
                   {formatElapsedTimer(elapsedWarmupSec)}
@@ -381,7 +359,7 @@ export function Sidebar({
 
               <div
                 className="grid grid-cols-4 gap-1"
-                aria-label={`Этап прогрева ${warmupStep.step} из ${warmupStep.totalSteps}: ${warmupStep.title}`}
+                aria-label={`Этап предзагрузки ${warmupStep.step} из ${warmupStep.totalSteps}: ${warmupStep.title}`}
               >
                 {[1, 2, 3, 4].map((idx) => (
                   <div
@@ -429,8 +407,8 @@ export function Sidebar({
                 disabled={isWarming}
                 className="w-full h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] hover:border-[var(--accent)] text-[12.5px] font-medium text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
               >
-                <Cpu className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.75} />
-                <span>{isWarming ? 'Прогрев выполняется...' : 'Прогреть ассистента'}</span>
+                <Database className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.75} />
+                <span>{isWarming ? 'Предзагрузка базы данных...' : 'Предзагрузка базы данных'}</span>
               </button>
 
               <label className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--text-body)] cursor-pointer">

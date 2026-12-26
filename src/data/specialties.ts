@@ -5,7 +5,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     key: 'e4b-cpu',
     label: 'Стандарт',
     shortLabel: 'Стандарт',
-    compute: '8 vCPU · 16 ГБ RAM',
+    compute: 'Базовый режим',
     supportsImages: true,
     supportsAudio: false,
     description: 'Экономичный режим для текстовых консультаций и анализа изображений.',
@@ -14,7 +14,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     key: '26b-cpu',
     label: 'Эксперт',
     shortLabel: 'Эксперт',
-    compute: '16 vCPU · 40 ГБ RAM',
+    compute: 'Расширенный анализ',
     supportsImages: true,
     supportsAudio: false,
     description: 'Расширенная клиническая версия для сложных дифференциальных разборов.',
@@ -23,7 +23,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     key: 'e4b',
     label: 'Эксперт с аудио (кашель, хрипы...)',
     shortLabel: 'Эксперт с аудио (кашель, хрипы...)',
-    compute: 'GPU L4 · Ускоренный режим',
+    compute: 'Аудио, снимки и текст',
     supportsImages: true,
     supportsAudio: true,
     description: 'Быстрый мультимодальный режим: текст, DICOM/снимки и аудиозаписи (кашель, хрипы, дыхание).',
@@ -32,7 +32,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     key: '26b',
     label: 'Эксперт с ускорителем',
     shortLabel: 'Эксперт с ускорителем',
-    compute: 'GPU A100 · Максимальная глубина',
+    compute: 'Максимальная глубина',
     supportsImages: true,
     supportsAudio: false,
     description: 'Максимальная клиническая глубина для разбора сложных случаев и снимков.',
@@ -60,10 +60,9 @@ export function resolveModelOption(
       ...opt,
       label: 'Эксперт с аудио (кашель, хрипы...)',
       shortLabel: 'Эксперт с аудио (кашель, хрипы...)',
-      compute: '8 vCPU · 16 ГБ RAM (CPU)',
+      compute: 'Снимки и текст',
       supportsAudio: false,
-      description:
-        'Текстовые консультации и анализ изображений в CPU-режиме (для анализа аудио включите GPU).',
+      description: 'Текстовые консультации и анализ изображений.',
     };
   }
 
@@ -72,9 +71,8 @@ export function resolveModelOption(
       ...opt,
       label: 'Эксперт с ускорителем',
       shortLabel: 'Эксперт с ускорителем',
-      compute: '16 vCPU · 40 ГБ RAM (CPU)',
-      description:
-        'Максимальная клиническая глубина для разбора сложных случаев и снимков (CPU-режим).',
+      compute: 'Максимальная глубина',
+      description: 'Максимальная клиническая глубина для разбора сложных случаев и снимков.',
     };
   }
 
