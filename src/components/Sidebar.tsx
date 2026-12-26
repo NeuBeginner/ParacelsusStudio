@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ALL_SPECIALTIES, MODEL_OPTIONS } from '../data/specialties';
+import { ALL_SPECIALTIES, MODEL_OPTIONS, resolveModelOption } from '../data/specialties';
 import type {
   ConsultationSession,
   ModelKey,
@@ -38,6 +38,7 @@ interface SidebarProps {
   upgradeNotice: string | null;
   warmupStatus: WarmupStatus | null;
   backendConnected: boolean;
+  gpuEnabled?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onOpenCatalog: () => void;
@@ -62,6 +63,7 @@ export function Sidebar({
   upgradeNotice,
   warmupStatus,
   backendConnected,
+  gpuEnabled = false,
   mobileOpen,
   onCloseMobile,
   onOpenCatalog,
@@ -77,7 +79,21 @@ export function Sidebar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionLogOpen, setVersionLogOpen] = useState(false);
 
-  const selectedModel = MODEL_OPTIONS.find((m) => m.key === settings.model) || MODEL_OPTIONS[0];
+  const runtimeReportsCpuFallback =
+    Boolean(warmupStatus?.gpu) &&
+    /\bcpu\b/i.test(warmupStatus!.gpu!) &&
+    !/\bgpu\b/i.test(warmupStatus!.gpu!) &&
+    (settings.model === 'e4b' || settings.model === '26b');
+  const effectiveGpuEnabled = gpuEnabled && !runtimeReportsCpuFallback;
+  const resolvedModels = MODEL_OPTIONS.map((opt) =>
+    resolveModelOption(
+      opt,
+      effectiveGpuEnabled,
+      opt.key === settings.model ? warmupStatus?.gpu : undefined,
+    ),
+  );
+  const selectedModel =
+    resolvedModels.find((m) => m.key === settings.model) || resolvedModels[0];
   const isWarming = warmupStatus?.state === 'warming';
   const isReady = warmupStatus?.state === 'ready';
   const isError = warmupStatus?.state === 'error';
@@ -278,7 +294,7 @@ export function Sidebar({
                   }
                   className="w-full h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
                 >
-                  {MODEL_OPTIONS.map((opt) => (
+                  {resolvedModels.map((opt) => (
                     <option key={opt.key} value={opt.key}>
                       {opt.label}
                     </option>

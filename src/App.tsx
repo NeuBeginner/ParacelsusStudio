@@ -440,6 +440,7 @@ export default function App() {
         upgradeNotice={upgradeNotice}
         warmupStatus={warmupStatus}
         backendConnected={backendConnected}
+        gpuEnabled={gpuEnabled}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onOpenCatalog={() => setShowingCatalog(true)}

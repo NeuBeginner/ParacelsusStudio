@@ -39,6 +39,55 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
 ];
 
+export function resolveModelOption(
+  opt: ModelOption,
+  gpuEnabled: boolean,
+  runtimeGpuLabel?: string,
+): ModelOption {
+  const runtimeIsCpu =
+    Boolean(runtimeGpuLabel) &&
+    /\bcpu\b/i.test(runtimeGpuLabel!) &&
+    !/\bgpu\b/i.test(runtimeGpuLabel!);
+  const runtimeIsGpu = Boolean(runtimeGpuLabel) && /\bgpu\b/i.test(runtimeGpuLabel!);
+  const effectiveGpu = runtimeIsCpu ? false : runtimeIsGpu ? true : gpuEnabled;
+
+  if (effectiveGpu) {
+    return opt;
+  }
+
+  if (opt.key === 'e4b') {
+    return {
+      ...opt,
+      label: 'Парацельс Мультимодальный · CPU',
+      shortLabel: 'Парацельс Мультимодальный',
+      compute: '8 vCPU · 16 ГБ RAM (CPU)',
+      supportsAudio: false,
+      description:
+        'Текстовые консультации и анализ изображений в CPU-режиме (аудио расшифровывается через Whisper).',
+    };
+  }
+
+  if (opt.key === '26b') {
+    return {
+      ...opt,
+      label: 'Парацельс Консилиум · CPU',
+      shortLabel: 'Парацельс Консилиум',
+      compute: '16 vCPU · 40 ГБ RAM (CPU)',
+      description:
+        'Максимальная клиническая глубина для разбора сложных случаев и снимков (CPU-режим).',
+    };
+  }
+
+  if (opt.label.includes('· GPU')) {
+    return {
+      ...opt,
+      label: opt.label.replace('· GPU', '· CPU'),
+    };
+  }
+
+  return opt;
+}
+
 export const MEDICAL_PROFILES: MedicalProfileCategory[] = [
   {
     id: 'therapeutic',
