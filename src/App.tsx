@@ -135,39 +135,60 @@ export default function App() {
     }
   }, [settings]);
 
+  // Initial check + automatic background warmup when model changes or auth completes
   useEffect(() => {
     if (!backendConnected || !authenticated) return;
     let cancelled = false;
-    let timer: number | undefined;
-    let autoWarmed = false;
 
-    const poll = async () => {
+    const initCheck = async () => {
       try {
-        let status = await fetchWarmupStatus(settings.model, backendConnected);
+        let status = await fetchWarmupStatus(settings.model, true);
         if (cancelled) return;
-
-        // Proactively warm up idle worker in the background so it is ready before the first query
-        if (status.state === 'idle' && !autoWarmed) {
-          autoWarmed = true;
+        if (status.state === 'idle') {
           status = await triggerWarmup(settings.model, true);
           if (cancelled) return;
         }
-
         setWarmupStatus(status);
-        if (status.state === 'warming') {
-          timer = window.setTimeout(poll, 1800);
-        }
       } catch {
-        // ignore transient poll errors
+        // ignore transient initial check errors
       }
     };
 
-    poll();
+    initCheck();
+    return () => {
+      cancelled = true;
+    };
+  }, [backendConnected, authenticated, settings.model]);
+
+  // Continuous resilient polling whenever warmupStatus is in 'warming' state (from initial boot, Warmup, or Upgrade)
+  const warmupState = warmupStatus?.state;
+  useEffect(() => {
+    if (!backendConnected || !authenticated || warmupState !== 'warming') return;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const poll = async () => {
+      try {
+        const next = await fetchWarmupStatus(settings.model, true);
+        if (cancelled) return;
+        setWarmupStatus(next);
+        if (next.state === 'warming') {
+          timer = window.setTimeout(poll, 1800);
+        }
+      } catch {
+        // Retry on transient network hiccups instead of freezing forever
+        if (!cancelled) {
+          timer = window.setTimeout(poll, 2800);
+        }
+      }
+    };
+
+    timer = window.setTimeout(poll, 1400);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [backendConnected, authenticated, settings.model]);
+  }, [backendConnected, authenticated, settings.model, warmupState]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
 
@@ -175,16 +196,6 @@ export default function App() {
     try {
       const st = await triggerWarmup(settings.model, backendConnected);
       setWarmupStatus(st);
-      if (backendConnected && st.state === 'warming') {
-        const pollLoop = async () => {
-          const next = await fetchWarmupStatus(settings.model, true);
-          setWarmupStatus(next);
-          if (next.state === 'warming') {
-            window.setTimeout(pollLoop, 2200);
-          }
-        };
-        window.setTimeout(pollLoop, 1800);
-      }
     } catch (err) {
       setWarmupStatus({
         model: settings.model,
@@ -205,10 +216,18 @@ export default function App() {
       setVersionState(result.state);
       setUpgradeNotice(result.message || `Обновлено до v${result.state.currentVersion}`);
       if (result.reloadRequired) {
-        window.setTimeout(() => window.location.reload(), 900);
+        if ('caches' in window) {
+          try {
+            const keys = await window.caches.keys();
+            await Promise.all(keys.map((k) => window.caches.delete(k)));
+          } catch {
+            // ignore
+          }
+        }
+        window.setTimeout(() => window.location.reload(), 700);
         return;
       }
-      window.setTimeout(() => setUpgradeNotice(null), 4000);
+      window.setTimeout(() => setUpgradeNotice(null), 5000);
       if (backendConnected) {
         const st = await fetchWarmupStatus(settings.model, true);
         setWarmupStatus(st);

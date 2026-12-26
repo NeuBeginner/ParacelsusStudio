@@ -1,3 +1,5 @@
+import { resampleLinear } from './pcmRecorder';
+
 type ProgressInfo = {
   status?: string;
   progress?: number;
@@ -37,6 +39,9 @@ type TransformersModule = {
 const TRANSFORMERS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3';
 // Keep encoder at full fp32 precision to prevent q8 quantization hallucinations on Russian speech
 const WHISPER_MODEL_ID = 'onnx-community/whisper-base';
+
+// Only reject true digital silence; quiet real microphones (0.0004–0.004) are auto-amplified cleanly
+const DIGITAL_SILENCE_PEAK = 0.0004;
 
 let cachedTranscriberPromise: Promise<AsrPipeline> | null = null;
 let lastProgressCb: ((label: string) => void) | null = null;
@@ -80,31 +85,47 @@ async function getBrowserTranscriber(onProgress?: (label: string) => void): Prom
   }
 }
 
-function resampleLinear(input: Float32Array, srcRate: number, dstRate: number): Float32Array {
-  if (srcRate === dstRate || input.length === 0) {
-    return input;
-  }
-  const ratio = srcRate / dstRate;
-  const outLength = Math.max(1, Math.round(input.length / ratio));
-  const out = new Float32Array(outLength);
-  for (let i = 0; i < outLength; i++) {
-    const srcIdx = i * ratio;
-    const i0 = Math.floor(srcIdx);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = srcIdx - i0;
-    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
-  }
-  return out;
-}
-
-interface DecodedAudioStats {
+interface PreparedPcmStats {
   samples: Float32Array;
   durationSec: number;
   peak: number;
   rms: number;
 }
 
-async function decodeBlobTo16kMono(blob: Blob): Promise<DecodedAudioStats> {
+function prepare16kPcm(rawSamples: Float32Array): PreparedPcmStats {
+  const samples = new Float32Array(rawSamples);
+  const len = samples.length;
+  const durationSec = len / 16000;
+
+  let mean = 0;
+  for (let i = 0; i < len; i++) {
+    mean += samples[i];
+  }
+  mean /= len || 1;
+
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = samples[i] - mean;
+    samples[i] = v;
+    const abs = Math.abs(v);
+    if (abs > peak) peak = abs;
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / (len || 1));
+
+  // Amplify quiet microphones cleanly so Whisper receives healthy speech dynamics
+  if (peak >= DIGITAL_SILENCE_PEAK && peak < 0.45) {
+    const gain = Math.min(45, 0.72 / peak);
+    for (let i = 0; i < len; i++) {
+      samples[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+    }
+  }
+
+  return { samples, durationSec, peak, rms };
+}
+
+async function decodeBlobTo16kMono(blob: Blob): Promise<PreparedPcmStats> {
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -121,7 +142,6 @@ async function decodeBlobTo16kMono(blob: Blob): Promise<DecodedAudioStats> {
     const len = decoded.length;
     const mono = new Float32Array(len);
 
-    // Measure per-channel energy so a silent stereo channel cannot halve or cancel the active mic
     if (numChannels === 1) {
       mono.set(decoded.getChannelData(0));
     } else {
@@ -149,41 +169,8 @@ async function decodeBlobTo16kMono(blob: Blob): Promise<DecodedAudioStats> {
       }
     }
 
-    // Pure-JS linear resampling avoids OfflineAudioContext zero-buffer quirks in some browsers
-    const samples = resampleLinear(mono, decoded.sampleRate, 16000);
-
-    // Remove DC offset and compute peak / RMS
-    let mean = 0;
-    for (let i = 0; i < samples.length; i++) {
-      mean += samples[i];
-    }
-    mean /= samples.length || 1;
-
-    let peak = 0;
-    let sumSq = 0;
-    for (let i = 0; i < samples.length; i++) {
-      const v = samples[i] - mean;
-      samples[i] = v;
-      const abs = Math.abs(v);
-      if (abs > peak) peak = abs;
-      sumSq += v * v;
-    }
-    const rms = Math.sqrt(sumSq / (samples.length || 1));
-
-    // Gently normalize quiet microphone recordings so Whisper captures clear Russian speech
-    if (peak >= 0.004 && peak < 0.45) {
-      const gain = Math.min(12, 0.7 / peak);
-      for (let i = 0; i < samples.length; i++) {
-        samples[i] = Math.max(-1, Math.min(1, samples[i] * gain));
-      }
-    }
-
-    return {
-      samples,
-      durationSec: decoded.duration,
-      peak,
-      rms,
-    };
+    const resampled = resampleLinear(mono, decoded.sampleRate, 16000);
+    return prepare16kPcm(resampled);
   } finally {
     await audioCtx.close().catch(() => {});
   }
@@ -198,20 +185,22 @@ const KNOWN_SILENCE_HALLUCINATIONS = new Set([
   'подписывайтесь на канал',
 ]);
 
-export async function transcribeWithBrowserWhisper(
-  blob: Blob,
+async function runWhisperOnPrepared(
+  prepared: PreparedPcmStats,
+  meta: { deviceLabel?: string; trackMuted?: boolean } = {},
   onProgress?: (label: string) => void,
 ): Promise<string> {
-  onProgress?.('Проверка аудиосигнала...');
-  const { samples, durationSec, peak, rms } = await decodeBlobTo16kMono(blob);
+  const { samples, durationSec, peak, rms } = prepared;
 
   if (durationSec < 0.35 || samples.length < 4000) {
     throw new Error('Запись слишком короткая. Говорите хотя бы 1–2 секунды.');
   }
 
-  if (peak < 0.004) {
+  if (peak < DIGITAL_SILENCE_PEAK) {
+    const devPart = meta.deviceLabel ? ` («${meta.deviceLabel}»)` : '';
+    const muteHint = meta.trackMuted ? ' Микрофон отключён аппаратно или в системе.' : '';
     throw new Error(
-      'С микрофона пришла почти полная тишина. Проверьте, не выключен ли микрофон в системе или браузере.',
+      `С микрофона${devPart} пришла цифровая тишина (peak ${peak.toFixed(4)}, RMS ${rms.toFixed(4)}).${muteHint} Выберите другой микрофон в списке рядом с кнопкой «Диктовка».`,
     );
   }
 
@@ -240,11 +229,30 @@ export async function transcribeWithBrowserWhisper(
   const text = String(result?.text || '').trim();
   const normalized = text.toLowerCase().replace(/[.!?,…]+$/g, '').trim();
 
-  if (rms < 0.008 && KNOWN_SILENCE_HALLUCINATIONS.has(normalized)) {
+  if (rms < 0.0015 && KNOWN_SILENCE_HALLUCINATIONS.has(normalized)) {
     throw new Error(
-      'Голос слишком тихий для распознавания. Попробуйте говорить ближе к микрофону или увеличить его громкость.',
+      `Речь слишком тихая (peak ${peak.toFixed(4)}, RMS ${rms.toFixed(4)}). Выберите другой микрофон или поднимите уровень входа.`,
     );
   }
 
   return text;
+}
+
+export async function transcribePcmWithBrowserWhisper(
+  samples16k: Float32Array,
+  meta?: { deviceLabel?: string; trackMuted?: boolean },
+  onProgress?: (label: string) => void,
+): Promise<string> {
+  onProgress?.('Подготовка аудиосигнала...');
+  const prepared = prepare16kPcm(samples16k);
+  return runWhisperOnPrepared(prepared, meta, onProgress);
+}
+
+export async function transcribeWithBrowserWhisper(
+  blob: Blob,
+  onProgress?: (label: string) => void,
+): Promise<string> {
+  onProgress?.('Декодирование аудиофайла...');
+  const prepared = await decodeBlobTo16kMono(blob);
+  return runWhisperOnPrepared(prepared, {}, onProgress);
 }

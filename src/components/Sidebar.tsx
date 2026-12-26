@@ -255,6 +255,12 @@ export function Sidebar({
             </div>
           )}
 
+          {isError && warmupStatus?.detail && (
+            <div className="mt-1.5 px-2 text-[11px] text-[var(--danger-text)] leading-snug break-words">
+              {warmupStatus.detail}
+            </div>
+          )}
+
           {settingsOpen && (
             <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] space-y-3 px-1">
               <div>

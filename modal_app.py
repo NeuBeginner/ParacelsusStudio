@@ -1377,8 +1377,19 @@ def web_app():
     api = FastAPI(title="Парацельс Studio")
     baked_static_dir = Path("/app/static")
     live_static_dir = Path(STATIC_LIVE_DIR)
+    static_sync_state = {"rev": "", "checked_at": 0.0}
 
     def _active_static_dir() -> Path:
+        now = time.monotonic()
+        if now - static_sync_state["checked_at"] > 3.0:
+            static_sync_state["checked_at"] = now
+            try:
+                latest_rev = str(version_dict.get("static_rev") or "")
+                if latest_rev and latest_rev != static_sync_state["rev"]:
+                    static_vol.reload()
+                    static_sync_state["rev"] = latest_rev
+            except Exception:
+                pass
         if (live_static_dir / "index.html").exists():
             return live_static_dir
         return baked_static_dir
@@ -1439,6 +1450,17 @@ def web_app():
         require_auth(request)
         return _get_version_state()
 
+    def _effective_model_key(model_key: str) -> str:
+        key = str(model_key or "e4b-cpu").lower()
+        if key not in ("e4b-cpu", "26b-cpu", "e4b", "26b"):
+            return "e4b-cpu"
+        if not ENABLE_GPU:
+            if key == "26b":
+                return "26b-cpu"
+            if key == "e4b":
+                return "e4b-cpu"
+        return key
+
     @api.post("/api/upgrade")
     async def upgrade_one_click(request: Request):
         require_auth(request)
@@ -1446,17 +1468,15 @@ def web_app():
             body = await request.json()
         except Exception:
             body = {}
-        model_key = str(body.get("model", "e4b-cpu")).lower()
-        if model_key not in ("e4b-cpu", "26b-cpu", "e4b", "26b"):
-            model_key = "e4b-cpu"
+        eff_key = _effective_model_key(str(body.get("model", "e4b-cpu")))
 
         state = _get_version_state()
         next_version = _bump_patch(str(state.get("currentVersion", APP_VERSION)))
         now_ms = int(time.time() * 1000)
 
         reload_required = False
-        upgrade_notes = f"Обновление в 1 клик (кэш и прогрев {model_key})"
-        ui_message = f"Обновлено до v{next_version}"
+        upgrade_notes = f"Прогрев и проверка v{next_version} (UPGRADE_REPO_URL не задан)"
+        ui_message = f"v{next_version} · UPGRADE_REPO_URL не задан в Modal"
 
         # Real 1-click self-update from GitHub repository without manual file transfers
         repo_url = os.environ.get("UPGRADE_REPO_URL", "").strip()
@@ -1465,6 +1485,12 @@ def web_app():
             try:
                 build_res = upgrade_from_source.remote(repo_url, repo_branch)
                 static_vol.reload()
+                new_rev = f"{build_res.get('commit', 'latest')}-{now_ms}"
+                static_sync_state["rev"] = new_rev
+                try:
+                    version_dict["static_rev"] = new_rev
+                except Exception:
+                    pass
                 reload_required = bool(build_res.get("frontend_updated"))
                 sha = build_res.get("commit", "latest")
                 if build_res.get("backend_redeployed"):
@@ -1483,25 +1509,36 @@ def web_app():
                     detail=f"Ошибка автообновления из репозитория: {str(exc)[:220]}",
                 )
 
-        # Trigger background cache pre-fetch and active worker warmup automatically
+        # Ensure active worker is warm without racing on hf_cache_vol or resetting an already-ready worker
         try:
-            prefetch_models.spawn(model_key)
+            existing = warmup_dict.get(eff_key) or {}
+            age = time.time() - float(existing.get("updated_at") or 0)
+            already_warming = existing.get("state") == "warming" and age < 480 and existing.get("call_id")
+            if not already_warming:
+                worker = _get_worker(eff_key)
+                call = worker.health.spawn()
+                try:
+                    info = call.get(timeout=1.5)
+                    gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
+                    _set_warmup_status(
+                        eff_key,
+                        "ready",
+                        100,
+                        "Ассистент готов",
+                        "",
+                        gpu=gpu_name,
+                    )
+                except TimeoutError:
+                    _set_warmup_status(
+                        eff_key,
+                        "warming",
+                        8,
+                        "Запуск ассистента...",
+                        "Ожидание готовности контейнера",
+                        call_id=call.object_id,
+                    )
         except Exception as exc:
-            print(f"[Upgrade] prefetch spawn warning: {exc}", flush=True)
-
-        try:
-            worker = _get_worker(model_key)
-            call = worker.health.spawn()
-            _set_warmup_status(
-                model_key,
-                "warming",
-                8,
-                f"Обновление v{next_version}...",
-                "Синхронизация кэша и прогрев ассистента",
-                call_id=call.object_id,
-            )
-        except Exception as exc:
-            print(f"[Upgrade] warmup spawn warning: {exc}", flush=True)
+            print(f"[Upgrade] warmup check warning: {exc}", flush=True)
 
         history = list(state.get("history") or [])
         history.insert(
@@ -1679,39 +1716,54 @@ def web_app():
     async def warmup(request: Request):
         require_auth(request)
         body = await request.json()
-        model_key = str(body.get("model", "e4b-cpu")).lower()
-        if model_key not in ("e4b-cpu", "26b-cpu", "e4b", "26b"):
-            model_key = "e4b-cpu"
+        eff_key = _effective_model_key(str(body.get("model", "e4b-cpu")))
 
         try:
-            existing = warmup_dict.get(model_key)
+            existing = warmup_dict.get(eff_key)
         except Exception:
             existing = None
 
         if existing and existing.get("state") == "warming":
             age = time.time() - float(existing.get("updated_at") or 0)
-            if age < 900:
+            if age < 480 and existing.get("call_id"):
                 return existing
 
         _set_warmup_status(
-            model_key,
+            eff_key,
             "warming",
             4,
             "Пробуждение ассистента...",
             "Подготовка ресурсов",
         )
-        worker = _get_worker(model_key)
+        worker = _get_worker(eff_key)
         call = worker.health.spawn()
+        try:
+            info = call.get(timeout=1.5)
+            gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
+            _set_warmup_status(eff_key, "ready", 100, "Ассистент готов", "", gpu=gpu_name)
+            return dict(
+                warmup_dict.get(eff_key)
+                or {"model": eff_key, "state": "ready", "progress": 100, "stage": "Ассистент готов", "detail": "", "gpu": gpu_name}
+            )
+        except TimeoutError:
+            pass
+        except Exception as exc:
+            _set_warmup_status(eff_key, "error", 0, "Ошибка запуска", str(exc)[:240])
+            return dict(
+                warmup_dict.get(eff_key)
+                or {"model": eff_key, "state": "error", "progress": 0, "stage": "Ошибка запуска", "detail": str(exc)[:240]}
+            )
+
         _set_warmup_status(
-            model_key,
+            eff_key,
             "warming",
             6,
             "Пробуждение ассистента...",
             "Ожидание старта ассистента",
             call_id=call.object_id,
         )
-        return warmup_dict.get(model_key) or {
-            "model": model_key,
+        return warmup_dict.get(eff_key) or {
+            "model": eff_key,
             "state": "warming",
             "progress": 6,
             "stage": "Пробуждение ассистента...",
@@ -1722,15 +1774,15 @@ def web_app():
     @api.get("/api/warmup/status")
     async def warmup_status(request: Request, model: str = "e4b-cpu"):
         require_auth(request)
-        model_key = model.lower()
+        eff_key = _effective_model_key(model)
         try:
-            data = dict(warmup_dict.get(model_key) or {})
+            data = dict(warmup_dict.get(eff_key) or {})
         except Exception:
             data = {}
 
         if not data:
             return {
-                "model": model_key,
+                "model": eff_key,
                 "state": "idle",
                 "progress": 0,
                 "stage": "Ассистент в ожидании",
@@ -1738,37 +1790,54 @@ def web_app():
             }
 
         call_id = data.get("call_id")
-        if data.get("state") == "warming" and call_id:
-            try:
-                fc = modal.FunctionCall.from_id(call_id)
-                info = fc.get(timeout=0)
-                gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
-                _set_warmup_status(
-                    model_key,
-                    "ready",
-                    100,
-                    "Ассистент готов",
-                    "",
-                    gpu=gpu_name,
-                )
-                return dict(
-                    warmup_dict.get(model_key)
-                    or {"state": "ready", "progress": 100, "gpu": gpu_name}
-                )
-            except TimeoutError:
-                pass
-            except Exception as exc:
-                _set_warmup_status(
-                    model_key,
-                    "error",
-                    data.get("progress", 0),
-                    "Ошибка запуска",
-                    str(exc)[:240],
-                )
-                return dict(
-                    warmup_dict.get(model_key)
-                    or {"state": "error", "progress": 0, "stage": "Ошибка запуска"}
-                )
+        if data.get("state") == "warming":
+            age = time.time() - float(data.get("updated_at") or 0)
+            if call_id:
+                try:
+                    fc = modal.FunctionCall.from_id(call_id)
+                    info = fc.get(timeout=0)
+                    gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
+                    _set_warmup_status(
+                        eff_key,
+                        "ready",
+                        100,
+                        "Ассистент готов",
+                        "",
+                        gpu=gpu_name,
+                    )
+                    return dict(
+                        warmup_dict.get(eff_key)
+                        or {"model": eff_key, "state": "ready", "progress": 100, "stage": "Ассистент готов", "detail": "", "gpu": gpu_name}
+                    )
+                except TimeoutError:
+                    if age > 600:
+                        _set_warmup_status(
+                            eff_key,
+                            "error",
+                            data.get("progress", 0),
+                            "Превышено время запуска",
+                            "Нажмите «Прогреть ассистента» повторно",
+                        )
+                        return dict(warmup_dict.get(eff_key) or data)
+                except Exception as exc:
+                    err_name = type(exc).__name__
+                    if "Expired" in err_name or "NotFound" in err_name:
+                        _set_warmup_status(eff_key, "idle", 0, "Ассистент в ожидании", "")
+                        return dict(warmup_dict.get(eff_key) or {"model": eff_key, "state": "idle", "progress": 0, "stage": "Ассистент в ожидании", "detail": ""})
+                    _set_warmup_status(
+                        eff_key,
+                        "error",
+                        data.get("progress", 0),
+                        "Ошибка запуска",
+                        str(exc)[:240],
+                    )
+                    return dict(
+                        warmup_dict.get(eff_key)
+                        or {"model": eff_key, "state": "error", "progress": 0, "stage": "Ошибка запуска", "detail": str(exc)[:240]}
+                    )
+            elif age > 300:
+                _set_warmup_status(eff_key, "idle", 0, "Ассистент в ожидании", "")
+                return dict(warmup_dict.get(eff_key) or {"model": eff_key, "state": "idle", "progress": 0, "stage": "Ассистент в ожидании", "detail": ""})
 
         return data
 
@@ -1901,7 +1970,7 @@ def web_app():
                         kind, val = out_q.get(timeout=1.2)
                     except queue.Empty:
                         try:
-                            info = warmup_dict.get(model_key)
+                            info = warmup_dict.get(_effective_model_key(model_key))
                         except Exception:
                             info = None
                         new_status = _format_warmup_text(info)
