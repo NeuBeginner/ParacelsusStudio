@@ -480,6 +480,8 @@ class _VllmRunnerMixin:
             "8000",
             "--dtype",
             "bfloat16",
+            "--load-format",
+            "safetensors",
             "--max-model-len",
             str(self.max_model_len),
             "--gpu-memory-utilization",
@@ -578,10 +580,6 @@ class _VllmRunnerMixin:
                     if r.status_code == 200:
                         startup_done.set()
                         print(f"[{self.gpu_name}] vLLM is ready.", flush=True)
-                        try:
-                            vllm_cache_vol.commit()
-                        except Exception as exc:
-                            print(f"[Volume] vllm commit warning: {exc}", flush=True)
                         _set_warmup_status(
                             self.model_key,
                             "ready",
@@ -593,7 +591,7 @@ class _VllmRunnerMixin:
                         return
                 except Exception:
                     pass
-                time.sleep(0.5)
+                time.sleep(0.35)
 
         startup_done.set()
         tail = "\n".join(self._log_tail)
@@ -608,6 +606,36 @@ class _VllmRunnerMixin:
         raise TimeoutError(
             f"vLLM failed to become ready within {self.startup_timeout_s}s.\n{tail}"
         )
+
+    def _ensure_restored_ready(self) -> None:
+        """Verify vLLM server after GPU memory snapshot restore; fall back to cold boot if needed."""
+        import httpx
+
+        proc = getattr(self, "_proc", None)
+        if proc is not None and proc.poll() is None:
+            deadline = time.monotonic() + 15.0
+            with httpx.Client(timeout=2.0) as client:
+                while time.monotonic() < deadline:
+                    try:
+                        r = client.get("http://127.0.0.1:8000/health")
+                        if r.status_code == 200:
+                            print(f"[{self.gpu_name}] Restored from GPU snapshot and ready.", flush=True)
+                            _set_warmup_status(
+                                self.model_key,
+                                "ready",
+                                100,
+                                "Ассистент готов",
+                                "",
+                                gpu=self.gpu_name,
+                            )
+                            return
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+
+        print(f"[{self.gpu_name}] Snapshot health check missed; launching fresh vLLM.", flush=True)
+        self._stop_vllm()
+        self._start_vllm()
 
     def _stop_vllm(self) -> None:
         proc = getattr(self, "_proc", None)
@@ -687,11 +715,15 @@ if ENABLE_GPU:
 
     @app.cls(
         gpu="L4",
+        cpu=8,
+        memory=24576,
         image=vllm_image,
         volumes={HF_CACHE_DIR: hf_cache_vol, VLLM_CACHE_DIR: vllm_cache_vol},
         secrets=hf_secrets,
-        scaledown_window=SCALEDOWN_WINDOW_S,
+        scaledown_window=900,
         timeout=600,
+        enable_memory_snapshot=True,
+        experimental_options={"enable_gpu_snapshot": True},
     )
     @modal.concurrent(max_inputs=8)
     class MedGemmaE4B(_VllmRunnerMixin):
@@ -699,13 +731,17 @@ if ENABLE_GPU:
         model_id = E4B_MODEL_ID
         gpu_name = "GPU L4"
         supports_audio = True
-        max_model_len = 16384
-        limit_mm = '{"image": 4, "audio": 2}'
+        max_model_len = 8192
+        limit_mm = '{"image": 2, "audio": 2}'
         startup_timeout_s = 540
 
-        @modal.enter()
-        def enter(self) -> None:
+        @modal.enter(snap=True)
+        def enter_snap(self) -> None:
             self._start_vllm()
+
+        @modal.enter(snap=False)
+        def enter_restore(self) -> None:
+            self._ensure_restored_ready()
 
         @modal.exit()
         def exit(self) -> None:
@@ -721,6 +757,8 @@ if ENABLE_GPU:
 
     @app.cls(
         gpu="A100-80GB",
+        cpu=8,
+        memory=32768,
         image=vllm_image,
         volumes={HF_CACHE_DIR: hf_cache_vol, VLLM_CACHE_DIR: vllm_cache_vol},
         secrets=hf_secrets,
@@ -1272,6 +1310,54 @@ DEFAULT_SYSTEM_PROMPT = (
     "Анализируй текст, лабораторные показатели, медицинские изображения (включая рентген, КТ, МРТ, дерматологию, гистологию) и аудиозаписи. "
     "Всегда указывай ограничения анализа и напоминай, что итоговое решение принимает лечащий врач."
 )
+
+AUDIO_DIAGNOSTIC_SYSTEM_ADDON = (
+    " У тебя активирован встроенный нативный аудио-энкодер: прикреплённые аудиозаписи "
+    "(кашель, хрипы, свистящее дыхание, стридор, одышка, голос, звуки аускультации) "
+    "передаются тебе напрямую как аудиосигнал. НИКОГДА не говори, что ты «текстовый AI» "
+    "и не можешь прослушивать аудио. НЕ ограничивайся расшифровкой слов в текст — "
+    "анализируй сами акустические признаки записи для помощи в постановке диагноза: "
+    "1) опиши услышанные характеристики звука (сухой/влажный/лающий/приступообразный кашель, "
+    "свистящие или влажные хрипы, стридор, тембр/осиплость голоса, ритм и тяжесть дыхания); "
+    "2) перечисли вероятные клинические причины (дифференциальный диагноз); "
+    "3) укажи «красные флаги», требующие срочной помощи; "
+    "4) предложи уточняющие вопросы и обследования для очного врача."
+)
+
+DEFAULT_AUDIO_ONLY_PROMPT = (
+    "Прослушай прикреплённую медицинскую аудиозапись и выполни её клинический "
+    "акустический анализ для помощи в диагностике (не просто расшифровывай речь): "
+    "опиши акустический характер услышанных звуков (тип кашля, наличие хрипов, свиста, "
+    "стридора, особенности дыхания или голоса), предложи возможные причины "
+    "(дифференциальный ряд), укажи «красные флаги» и какие уточнения/обследования важны для врача."
+)
+
+
+def _audio_data_url_to_oai_part(aud_url: str) -> dict[str, Any]:
+    """Convert a data:audio/<fmt>;base64,<b64> URI into OpenAI/vLLM input_audio content part."""
+    url = str(aud_url or "").strip()
+    m = re.match(r"^data:audio/([a-z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$", url, re.I | re.S)
+    if m:
+        raw_fmt = m.group(1).lower()
+        fmt_map = {
+            "x-wav": "wav",
+            "wave": "wav",
+            "mpeg": "mp3",
+            "mp4": "mp4",
+            "x-m4a": "m4a",
+            "ogg": "ogg",
+            "webm": "webm",
+            "flac": "flac",
+        }
+        fmt = fmt_map.get(raw_fmt, raw_fmt)
+        return {
+            "type": "input_audio",
+            "input_audio": {
+                "data": m.group(2).strip(),
+                "format": fmt,
+            },
+        }
+    return {"type": "audio_url", "audio_url": {"url": url}}
 
 
 def _sign_session(secret_key: str) -> str:
@@ -2030,11 +2116,15 @@ def web_app():
         system_prompt = DEFAULT_SYSTEM_PROMPT.strip()
         raw_messages = body.get("messages") or []
 
+        native_audio_ok = model_key == "e4b" and ENABLE_GPU and MedGemmaE4B is not None
+        has_any_audio = any(bool(m.get("audios")) for m in raw_messages if m.get("role", "user") != "assistant")
+        if native_audio_ok and has_any_audio:
+            system_prompt = (system_prompt + AUDIO_DIAGNOSTIC_SYSTEM_ADDON).strip()
+
         oai_messages: list[dict[str, Any]] = []
         if system_prompt:
             oai_messages.append({"role": "system", "content": system_prompt})
 
-        native_audio_ok = model_key == "e4b" and ENABLE_GPU and MedGemmaE4B is not None
         last_user_dropped_audio = False
 
         for msg in raw_messages:
@@ -2050,10 +2140,12 @@ def web_app():
             dropped_here = False
             if native_audio_ok:
                 for aud_url in raw_audios:
-                    parts.append({"type": "audio_url", "audio_url": {"url": aud_url}})
+                    parts.append(_audio_data_url_to_oai_part(aud_url))
             elif raw_audios:
                 dropped_here = True
             text_val = str(msg.get("text", "")).strip()
+            if native_audio_ok and raw_audios and not text_val:
+                text_val = DEFAULT_AUDIO_ONLY_PROMPT
             if text_val:
                 parts.append({"type": "text", "text": text_val})
 
@@ -2074,8 +2166,8 @@ def web_app():
                     "(`ENABLE_GPU=0`), который не поддерживает прямое распознавание аудиофайлов.\n\n"
                     "Чтобы продиктовать жалобы и сразу получить разбор, нажмите кнопку "
                     "**«Диктовка»** — речь преобразуется в текст в поле ввода и отправится "
-                    "любой модели. Для прямого анализа аудиофайлов (кашель, дыхание, голос) "
-                    "нужно включить GPU (`ENABLE_GPU=1`) и выбрать **«Парацельс Мультимодальный»**."
+                    "любой модели. Для прямого анализа аудиофайлов (кашель, дыхание, хрипы) "
+                    "нужно включить GPU (`ENABLE_GPU=1`) и выбрать **«Эксперт с аудио (кашель, хрипы...)»**."
                 )
                 yield f"data: {json.dumps({'type': 'content', 'delta': msg_text}, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"

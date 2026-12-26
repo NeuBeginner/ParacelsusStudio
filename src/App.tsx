@@ -296,6 +296,7 @@ export default function App() {
         const titleFromText =
           payload.text.slice(0, 48) ||
           payload.images[0]?.name ||
+          payload.audios[0]?.name ||
           'Клиническая консультация';
         const created: ConsultationSession = {
           id: crypto.randomUUID(),
