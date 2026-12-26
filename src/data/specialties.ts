@@ -3,8 +3,8 @@ import type { MedicalProfileCategory, MedicalSpecialty, ModelOption } from '../t
 export const MODEL_OPTIONS: ModelOption[] = [
   {
     key: 'e4b-cpu',
-    label: 'Парацельс Стандарт · CPU',
-    shortLabel: 'Парацельс Стандарт',
+    label: 'Стандарт',
+    shortLabel: 'Стандарт',
     compute: '8 vCPU · 16 ГБ RAM',
     supportsImages: true,
     supportsAudio: false,
@@ -12,8 +12,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     key: '26b-cpu',
-    label: 'Парацельс Эксперт · CPU',
-    shortLabel: 'Парацельс Эксперт',
+    label: 'Эксперт',
+    shortLabel: 'Эксперт',
     compute: '16 vCPU · 32 ГБ RAM',
     supportsImages: true,
     supportsAudio: false,
@@ -21,8 +21,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     key: 'e4b',
-    label: 'Парацельс Мультимодальный · GPU',
-    shortLabel: 'Парацельс GPU',
+    label: 'Эксперт с аудио',
+    shortLabel: 'Эксперт с аудио',
     compute: 'GPU L4 · Ускоренный режим',
     supportsImages: true,
     supportsAudio: true,
@@ -30,8 +30,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     key: '26b',
-    label: 'Парацельс Консилиум · GPU',
-    shortLabel: 'Парацельс Консилиум',
+    label: 'Глубокое исследование',
+    shortLabel: 'Глубокое исследование',
     compute: 'GPU A100 · Максимальная глубина',
     supportsImages: true,
     supportsAudio: false,
@@ -58,8 +58,8 @@ export function resolveModelOption(
   if (opt.key === 'e4b') {
     return {
       ...opt,
-      label: 'Парацельс Мультимодальный · CPU',
-      shortLabel: 'Парацельс Мультимодальный',
+      label: 'Эксперт с аудио',
+      shortLabel: 'Эксперт с аудио',
       compute: '8 vCPU · 16 ГБ RAM (CPU)',
       supportsAudio: false,
       description:
@@ -70,18 +70,11 @@ export function resolveModelOption(
   if (opt.key === '26b') {
     return {
       ...opt,
-      label: 'Парацельс Консилиум · CPU',
-      shortLabel: 'Парацельс Консилиум',
+      label: 'Глубокое исследование',
+      shortLabel: 'Глубокое исследование',
       compute: '16 vCPU · 40 ГБ RAM (CPU)',
       description:
         'Максимальная клиническая глубина для разбора сложных случаев и снимков (CPU-режим).',
-    };
-  }
-
-  if (opt.label.includes('· GPU')) {
-    return {
-      ...opt,
-      label: opt.label.replace('· GPU', '· CPU'),
     };
   }
 
