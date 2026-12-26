@@ -79,17 +79,13 @@ export function Sidebar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionLogOpen, setVersionLogOpen] = useState(false);
 
-  const runtimeReportsCpuFallback =
-    Boolean(warmupStatus?.gpu) &&
-    /\bcpu\b/i.test(warmupStatus!.gpu!) &&
-    !/\bgpu\b/i.test(warmupStatus!.gpu!) &&
-    (settings.model === 'e4b' || settings.model === '26b');
-  const effectiveGpuEnabled = gpuEnabled && !runtimeReportsCpuFallback;
   const resolvedModels = MODEL_OPTIONS.map((opt) =>
     resolveModelOption(
       opt,
-      effectiveGpuEnabled,
-      opt.key === settings.model ? warmupStatus?.gpu : undefined,
+      gpuEnabled,
+      opt.key === settings.model && warmupStatus?.model === opt.key
+        ? warmupStatus.gpu
+        : undefined,
     ),
   );
   const selectedModel =

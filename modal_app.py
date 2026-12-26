@@ -52,6 +52,16 @@ warmup_dict = modal.Dict.from_name("medgemma2-warmup-status", create_if_missing=
 version_dict = modal.Dict.from_name("paracelsus-version-state", create_if_missing=True)
 
 
+def _is_stale_cpu_entry(model_key: str, data: dict[str, Any] | None) -> bool:
+    """Return True if a GPU model key has a stale CPU entry left from a previous ENABLE_GPU=0 run."""
+    if not ENABLE_GPU or model_key not in ("e4b", "26b") or not isinstance(data, dict):
+        return False
+    gpu_label = str(data.get("gpu") or "")
+    return bool(
+        re.search(r"\bcpu\b", gpu_label, re.I) and not re.search(r"\bgpu\b", gpu_label, re.I)
+    )
+
+
 def _set_warmup_status(
     model_key: str,
     state: str,
@@ -71,12 +81,53 @@ def _set_warmup_status(
             "detail": detail,
             "updated_at": time.time(),
         }
-        if state == "warming" and "call_id" not in extra and prev.get("call_id"):
+        if (
+            state == "warming"
+            and "call_id" not in extra
+            and prev.get("state") == "warming"
+            and not _is_stale_cpu_entry(model_key, prev)
+            and prev.get("call_id")
+        ):
             payload["call_id"] = prev["call_id"]
         payload.update(extra)
         warmup_dict[model_key] = payload
     except Exception as exc:
         print(f"[warmup_dict] update warning: {exc}", flush=True)
+
+
+async def _aset_warmup_status(
+    model_key: str,
+    state: str,
+    progress: float,
+    stage: str,
+    detail: str = "",
+    **extra: Any,
+) -> dict[str, Any]:
+    """Async variant of _set_warmup_status for FastAPI routes to avoid Modal AsyncUsageWarning."""
+    payload: dict[str, Any] = {
+        "model": model_key,
+        "state": state,
+        "progress": max(0, min(100, round(float(progress)))),
+        "stage": stage,
+        "detail": detail,
+        "updated_at": time.time(),
+    }
+    try:
+        prev = await warmup_dict.get.aio(model_key) or {}
+        if (
+            state == "warming"
+            and "call_id" not in extra
+            and prev.get("state") == "warming"
+            and not _is_stale_cpu_entry(model_key, prev)
+            and prev.get("call_id")
+        ):
+            payload["call_id"] = prev["call_id"]
+        payload.update(extra)
+        await warmup_dict.put.aio(model_key, payload)
+    except Exception as exc:
+        payload.update(extra)
+        print(f"[warmup_dict] async update warning: {exc}", flush=True)
+    return payload
 
 
 def _make_tqdm_progress_cls(
@@ -215,6 +266,7 @@ web_image = (
         "numpy",
         "pillow",
     )
+    .env({"ENABLE_GPU": "1" if ENABLE_GPU else "0"})
     .add_local_dir(_resolve_local_static_dir(), remote_path="/app/static", copy=True)
 )
 
@@ -1379,14 +1431,14 @@ def web_app():
     live_static_dir = Path(STATIC_LIVE_DIR)
     static_sync_state = {"rev": "", "checked_at": 0.0}
 
-    def _active_static_dir() -> Path:
+    async def _active_static_dir() -> Path:
         now = time.monotonic()
         if now - static_sync_state["checked_at"] > 3.0:
             static_sync_state["checked_at"] = now
             try:
-                latest_rev = str(version_dict.get("static_rev") or "")
+                latest_rev = str(await version_dict.get.aio("static_rev") or "")
                 if latest_rev and latest_rev != static_sync_state["rev"]:
-                    static_vol.reload()
+                    await static_vol.reload.aio()
                     static_sync_state["rev"] = latest_rev
             except Exception:
                 pass
@@ -1402,7 +1454,7 @@ def web_app():
     @api.get("/")
     async def index():
         return FileResponse(
-            _active_static_dir() / "index.html", headers={"Cache-Control": "no-store"}
+            (await _active_static_dir()) / "index.html", headers={"Cache-Control": "no-store"}
         )
 
     @api.get("/api/auth/status")
@@ -1413,9 +1465,9 @@ def web_app():
             "gpu_enabled": ENABLE_GPU,
         }
 
-    def _get_version_state() -> dict[str, Any]:
+    async def _get_version_state() -> dict[str, Any]:
         try:
-            saved = version_dict.get("current")
+            saved = await version_dict.get.aio("current")
             if isinstance(saved, dict) and saved.get("currentVersion"):
                 return dict(saved)
         except Exception:
@@ -1434,7 +1486,7 @@ def web_app():
             ],
         }
         try:
-            version_dict["current"] = initial
+            await version_dict.put.aio("current", initial)
         except Exception:
             pass
         return initial
@@ -1448,7 +1500,7 @@ def web_app():
     @api.get("/api/version")
     async def get_version(request: Request):
         require_auth(request)
-        return _get_version_state()
+        return await _get_version_state()
 
     def _effective_model_key(model_key: str) -> str:
         key = str(model_key or "e4b-cpu").lower()
@@ -1470,7 +1522,7 @@ def web_app():
             body = {}
         eff_key = _effective_model_key(str(body.get("model", "e4b-cpu")))
 
-        state = _get_version_state()
+        state = await _get_version_state()
         next_version = _bump_patch(str(state.get("currentVersion", APP_VERSION)))
         now_ms = int(time.time() * 1000)
 
@@ -1483,12 +1535,12 @@ def web_app():
         repo_branch = os.environ.get("UPGRADE_REPO_BRANCH", "main").strip() or "main"
         if repo_url:
             try:
-                build_res = upgrade_from_source.remote(repo_url, repo_branch)
-                static_vol.reload()
+                build_res = await upgrade_from_source.remote.aio(repo_url, repo_branch)
+                await static_vol.reload.aio()
                 new_rev = f"{build_res.get('commit', 'latest')}-{now_ms}"
                 static_sync_state["rev"] = new_rev
                 try:
-                    version_dict["static_rev"] = new_rev
+                    await version_dict.put.aio("static_rev", new_rev)
                 except Exception:
                     pass
                 reload_required = bool(build_res.get("frontend_updated"))
@@ -1511,16 +1563,22 @@ def web_app():
 
         # Ensure active worker is warm without racing on hf_cache_vol or resetting an already-ready worker
         try:
-            existing = warmup_dict.get(eff_key) or {}
+            existing = await warmup_dict.get.aio(eff_key) or {}
+            if _is_stale_cpu_entry(eff_key, existing):
+                try:
+                    await warmup_dict.pop.aio(eff_key, None)
+                except Exception:
+                    pass
+                existing = {}
             age = time.time() - float(existing.get("updated_at") or 0)
             already_warming = existing.get("state") == "warming" and age < 480 and existing.get("call_id")
             if not already_warming:
                 worker = _get_worker(eff_key)
-                call = worker.health.spawn()
+                call = await worker.health.spawn.aio()
                 try:
-                    info = call.get(timeout=1.5)
+                    info = await call.get.aio(timeout=1.5)
                     gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
-                    _set_warmup_status(
+                    await _aset_warmup_status(
                         eff_key,
                         "ready",
                         100,
@@ -1529,7 +1587,7 @@ def web_app():
                         gpu=gpu_name,
                     )
                 except TimeoutError:
-                    _set_warmup_status(
+                    await _aset_warmup_status(
                         eff_key,
                         "warming",
                         8,
@@ -1558,9 +1616,10 @@ def web_app():
             "message": ui_message,
         }
         try:
-            version_dict["current"] = {
-                k: v for k, v in updated.items() if k not in ("reload_required", "message")
-            }
+            await version_dict.put.aio(
+                "current",
+                {k: v for k, v in updated.items() if k not in ("reload_required", "message")},
+            )
         except Exception as exc:
             print(f"[Upgrade] version_dict write warning: {exc}", flush=True)
         return updated
@@ -1670,7 +1729,7 @@ def web_app():
 
         wav_bytes, duration_sec = _convert_audio_to_wav(raw, file.filename or "audio.webm")
         try:
-            result = WhisperSTT().transcribe.remote(wav_bytes, "ru")
+            result = await WhisperSTT().transcribe.remote.aio(wav_bytes, "ru")
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Ошибка расшифровки речи: {str(exc)[:240]}")
 
@@ -1691,7 +1750,7 @@ def web_app():
         transcript = ""
         if not ENABLE_GPU:
             try:
-                res = WhisperSTT().transcribe.remote(wav_bytes, "ru")
+                res = await WhisperSTT().transcribe.remote.aio(wav_bytes, "ru")
                 transcript = str(res.get("text") or "").strip()
             except Exception as exc:
                 print(f"[upload_audio] auto-transcribe warning: {exc}", flush=True)
@@ -1719,8 +1778,15 @@ def web_app():
         eff_key = _effective_model_key(str(body.get("model", "e4b-cpu")))
 
         try:
-            existing = warmup_dict.get(eff_key)
+            existing = await warmup_dict.get.aio(eff_key)
         except Exception:
+            existing = None
+
+        if _is_stale_cpu_entry(eff_key, existing):
+            try:
+                await warmup_dict.pop.aio(eff_key, None)
+            except Exception:
+                pass
             existing = None
 
         if existing and existing.get("state") == "warming":
@@ -1728,33 +1794,30 @@ def web_app():
             if age < 480 and existing.get("call_id"):
                 return existing
 
-        _set_warmup_status(
+        await _aset_warmup_status(
             eff_key,
             "warming",
             4,
             "Пробуждение ассистента...",
             "Подготовка ресурсов",
+            call_id="",
         )
         worker = _get_worker(eff_key)
-        call = worker.health.spawn()
+        call = await worker.health.spawn.aio()
         try:
-            info = call.get(timeout=1.5)
+            info = await call.get.aio(timeout=1.5)
             gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
-            _set_warmup_status(eff_key, "ready", 100, "Ассистент готов", "", gpu=gpu_name)
-            return dict(
-                warmup_dict.get(eff_key)
-                or {"model": eff_key, "state": "ready", "progress": 100, "stage": "Ассистент готов", "detail": "", "gpu": gpu_name}
+            return await _aset_warmup_status(
+                eff_key, "ready", 100, "Ассистент готов", "", gpu=gpu_name
             )
         except TimeoutError:
             pass
         except Exception as exc:
-            _set_warmup_status(eff_key, "error", 0, "Ошибка запуска", str(exc)[:240])
-            return dict(
-                warmup_dict.get(eff_key)
-                or {"model": eff_key, "state": "error", "progress": 0, "stage": "Ошибка запуска", "detail": str(exc)[:240]}
+            return await _aset_warmup_status(
+                eff_key, "error", 0, "Ошибка запуска", str(exc)[:240]
             )
 
-        _set_warmup_status(
+        return await _aset_warmup_status(
             eff_key,
             "warming",
             6,
@@ -1762,23 +1825,24 @@ def web_app():
             "Ожидание старта ассистента",
             call_id=call.object_id,
         )
-        return warmup_dict.get(eff_key) or {
-            "model": eff_key,
-            "state": "warming",
-            "progress": 6,
-            "stage": "Пробуждение ассистента...",
-            "detail": "",
-            "call_id": call.object_id,
-        }
 
     @api.get("/api/warmup/status")
     async def warmup_status(request: Request, model: str = "e4b-cpu"):
         require_auth(request)
         eff_key = _effective_model_key(model)
         try:
-            data = dict(warmup_dict.get(eff_key) or {})
+            raw_data = await warmup_dict.get.aio(eff_key)
         except Exception:
-            data = {}
+            raw_data = None
+
+        if _is_stale_cpu_entry(eff_key, raw_data):
+            try:
+                await warmup_dict.pop.aio(eff_key, None)
+            except Exception:
+                pass
+            raw_data = None
+
+        data = dict(raw_data or {})
 
         if not data:
             return {
@@ -1795,9 +1859,9 @@ def web_app():
             if call_id:
                 try:
                     fc = modal.FunctionCall.from_id(call_id)
-                    info = fc.get(timeout=0)
+                    info = await fc.get.aio(timeout=0)
                     gpu_name = info.get("gpu", "Ассистент") if isinstance(info, dict) else "Ассистент"
-                    _set_warmup_status(
+                    return await _aset_warmup_status(
                         eff_key,
                         "ready",
                         100,
@@ -1805,39 +1869,32 @@ def web_app():
                         "",
                         gpu=gpu_name,
                     )
-                    return dict(
-                        warmup_dict.get(eff_key)
-                        or {"model": eff_key, "state": "ready", "progress": 100, "stage": "Ассистент готов", "detail": "", "gpu": gpu_name}
-                    )
                 except TimeoutError:
                     if age > 600:
-                        _set_warmup_status(
+                        return await _aset_warmup_status(
                             eff_key,
                             "error",
                             data.get("progress", 0),
                             "Превышено время запуска",
                             "Нажмите «Прогреть ассистента» повторно",
                         )
-                        return dict(warmup_dict.get(eff_key) or data)
                 except Exception as exc:
                     err_name = type(exc).__name__
                     if "Expired" in err_name or "NotFound" in err_name:
-                        _set_warmup_status(eff_key, "idle", 0, "Ассистент в ожидании", "")
-                        return dict(warmup_dict.get(eff_key) or {"model": eff_key, "state": "idle", "progress": 0, "stage": "Ассистент в ожидании", "detail": ""})
-                    _set_warmup_status(
+                        return await _aset_warmup_status(
+                            eff_key, "idle", 0, "Ассистент в ожидании", ""
+                        )
+                    return await _aset_warmup_status(
                         eff_key,
                         "error",
                         data.get("progress", 0),
                         "Ошибка запуска",
                         str(exc)[:240],
                     )
-                    return dict(
-                        warmup_dict.get(eff_key)
-                        or {"model": eff_key, "state": "error", "progress": 0, "stage": "Ошибка запуска", "detail": str(exc)[:240]}
-                    )
             elif age > 300:
-                _set_warmup_status(eff_key, "idle", 0, "Ассистент в ожидании", "")
-                return dict(warmup_dict.get(eff_key) or {"model": eff_key, "state": "idle", "progress": 0, "stage": "Ассистент в ожидании", "detail": ""})
+                return await _aset_warmup_status(
+                    eff_key, "idle", 0, "Ассистент в ожидании", ""
+                )
 
         return data
 
@@ -1970,7 +2027,10 @@ def web_app():
                         kind, val = out_q.get(timeout=1.2)
                     except queue.Empty:
                         try:
-                            info = warmup_dict.get(_effective_model_key(model_key))
+                            eff_key = _effective_model_key(model_key)
+                            info = warmup_dict.get(eff_key)
+                            if _is_stale_cpu_entry(eff_key, info):
+                                info = None
                         except Exception:
                             info = None
                         new_status = _format_warmup_text(info)
@@ -2003,7 +2063,7 @@ def web_app():
     async def serve_spa_or_asset(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
-        base_dir = _active_static_dir().resolve()
+        base_dir = (await _active_static_dir()).resolve()
         candidate = (base_dir / full_path).resolve()
         if candidate.is_file() and str(candidate).startswith(str(base_dir)):
             return FileResponse(candidate)
