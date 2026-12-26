@@ -229,7 +229,11 @@ export default function App() {
       }
       window.setTimeout(() => setUpgradeNotice(null), 5000);
       if (backendConnected) {
-        const st = await fetchWarmupStatus(settings.model, true);
+        const [authRes, st] = await Promise.all([
+          checkBackendAuth(),
+          fetchWarmupStatus(settings.model, true),
+        ]);
+        setGpuEnabled(authRes.gpuEnabled);
         setWarmupStatus(st);
       }
     } catch (err) {

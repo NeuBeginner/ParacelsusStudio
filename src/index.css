@@ -314,6 +314,20 @@
   animation: warmup-shimmer 1.75s ease-in-out infinite;
 }
 
+@keyframes warmup-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+.warmup-bar-indeterminate {
+  width: 34%;
+  animation: warmup-indeterminate 1.65s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

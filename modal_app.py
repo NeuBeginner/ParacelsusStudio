@@ -37,8 +37,8 @@ LLAMA_CPP_URL = (
 # Keep containers warm longer to avoid repeated cold starts between messages
 SCALEDOWN_WINDOW_S = 600
 
-# Enable GPU worker classes (L4 / A100-80GB) only when explicitly requested via env var
-ENABLE_GPU = os.environ.get("ENABLE_GPU", "0") == "1"
+# Enable GPU worker classes (L4 / A100-80GB) by default; set ENABLE_GPU=0 to force CPU-only deploy
+ENABLE_GPU = os.environ.get("ENABLE_GPU", "1").strip().lower() not in ("0", "false", "no", "off")
 
 app = modal.App(APP_NAME)
 
@@ -350,6 +350,7 @@ upgrade_builder_image = (
         "node -v && npm -v",
     )
     .uv_pip_install("modal")
+    .env({"ENABLE_GPU": "1" if ENABLE_GPU else "0"})
 )
 
 # Enable hf_transfer on CPU image for faster initial GGUF downloads
@@ -508,9 +509,34 @@ class _VllmRunnerMixin:
             env=env,
         )
 
-        progress_state = {"pct": start_pct, "last_emit": 0.0}
+        progress_state: dict[str, Any] = {
+            "pct": float(start_pct),
+            "last_emit": time.monotonic(),
+            "stage": "Загрузка весов в GPU...",
+            "detail": "Из локального кэша" if was_cached else "Веса готовы",
+        }
         startup_done = threading.Event()
         re_shard = re.compile(r"Loading\s+safetensors\s+checkpoint\s+shards:\s*(\d+)%", re.I)
+
+        def _read_gpu_vram_mb() -> tuple[float, float] | None:
+            try:
+                out = subprocess.check_output(
+                    [
+                        "nvidia-smi",
+                        "--query-gpu=memory.used,memory.total",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    text=True,
+                    timeout=1.5,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+                first_line = out.splitlines()[0] if out else ""
+                parts = [p.strip() for p in first_line.split(",")]
+                if len(parts) >= 2:
+                    return float(parts[0]), float(parts[1])
+            except Exception:
+                return None
+            return None
 
         def _parse_vllm_line(line: str) -> None:
             if startup_done.is_set():
@@ -524,27 +550,49 @@ class _VllmRunnerMixin:
             m_shard = re_shard.search(line)
             if m_shard:
                 frac = int(m_shard.group(1)) / 100.0
-                new_pct = max(new_pct, 52.0 + 30.0 * frac)
+                new_pct = max(new_pct, 54.0 + 28.0 * frac)
                 stage = "Загрузка весов в GPU..."
-                detail = f"{m_shard.group(1)}%"
+                detail = f"Шарды модели: {m_shard.group(1)}%"
+            elif "vllm api server" in low or "starting vllm" in low:
+                new_pct = max(new_pct, 47.0)
+                stage = "Запуск движка GPU..."
+                detail = "Инициализация сервера"
+            elif "resolved architecture" in low or "initializing a v1" in low or "initializing an llm" in low:
+                new_pct = max(new_pct, 49.0)
+                stage = "Инициализация архитектуры..."
+                detail = "Подготовка мультимодального графа"
+            elif "starting worker" in low or "cuda" in low or "multiprocess" in low:
+                new_pct = max(new_pct, 51.0)
+                stage = "Подготовка GPU-воркера..."
+                detail = "Инициализация CUDA"
             elif "loading weights" in low or "starting to load model" in low:
                 new_pct = max(new_pct, 54.0)
                 stage = "Загрузка весов в GPU..."
+                detail = "Чтение тензоров в VRAM"
             elif "model loading took" in low:
                 new_pct = max(new_pct, 84.0)
-                stage = "Веса загружены"
+                stage = "Веса загружены в VRAM"
+                detail = "Настройка памяти"
+            elif "memory profiling" in low or "profiling" in low:
+                new_pct = max(new_pct, 87.0)
+                stage = "Профилирование памяти GPU..."
+                detail = "Расчёт буферов"
             elif "init engine" in low or "kv cache" in low:
-                new_pct = max(new_pct, 90.0)
-                stage = "Подготовка памяти..."
+                new_pct = max(new_pct, 91.0)
+                stage = "Выделение KV-кэша..."
+                detail = "Подготовка контекста"
             elif "application startup complete" in low or "uvicorn running" in low:
                 new_pct = max(new_pct, 97.0)
                 stage = "Финальная проверка..."
+                detail = "Почти готово"
 
             if stage and not startup_done.is_set() and (
                 new_pct > progress_state["pct"] or (now - progress_state["last_emit"]) > 1.0
             ):
                 progress_state["pct"] = new_pct
                 progress_state["last_emit"] = now
+                progress_state["stage"] = stage
+                progress_state["detail"] = detail
                 _set_warmup_status(self.model_key, "warming", new_pct, stage, detail)
 
         def _pump_logs() -> None:
@@ -559,7 +607,9 @@ class _VllmRunnerMixin:
         self._log_thread = threading.Thread(target=_pump_logs, daemon=True)
         self._log_thread.start()
 
-        deadline = time.monotonic() + self.startup_timeout_s
+        boot_started = time.monotonic()
+        last_vram_poll = boot_started
+        deadline = boot_started + self.startup_timeout_s
         with httpx.Client(timeout=2.0) as client:
             while time.monotonic() < deadline:
                 if self._proc.poll() is not None:
@@ -591,6 +641,48 @@ class _VllmRunnerMixin:
                         return
                 except Exception:
                     pass
+
+                now_mono = time.monotonic()
+                if (now_mono - last_vram_poll) >= 2.2 and not startup_done.is_set():
+                    last_vram_poll = now_mono
+                    vram = _read_gpu_vram_mb()
+                    elapsed_boot = int(now_mono - boot_started)
+                    cur_pct = float(progress_state["pct"])
+                    stage_now = str(progress_state["stage"])
+                    detail_now = str(progress_state["detail"])
+
+                    if vram and vram[1] > 0:
+                        used_mb, total_mb = vram
+                        used_gb = used_mb / 1024.0
+                        total_gb = total_mb / 1024.0
+                        if used_mb >= 400:
+                            # Map VRAM fill ratio (up to ~88% target util) smoothly onto 52%..93%
+                            fill_ratio = min(1.0, used_mb / max(1.0, total_mb * 0.85))
+                            vram_pct = 52.0 + 38.0 * fill_ratio
+                            if vram_pct > cur_pct and cur_pct < 95.0:
+                                cur_pct = min(94.0, vram_pct)
+                            if cur_pct < 84.0:
+                                stage_now = "Загрузка весов в GPU..."
+                            elif cur_pct < 95.0:
+                                stage_now = "Подготовка памяти GPU..."
+                            detail_now = f"VRAM {used_gb:.1f} / {total_gb:.0f} ГБ"
+                        else:
+                            # Pre-VRAM Python / CUDA engine init
+                            if cur_pct < 52.0:
+                                cur_pct = min(52.0, max(cur_pct, 45.0 + min(6.0, elapsed_boot * 0.25)))
+                            stage_now = "Инициализация движка GPU..."
+                            detail_now = f"Запуск CUDA · {elapsed_boot} с"
+                    else:
+                        if cur_pct < 52.0:
+                            cur_pct = min(52.0, max(cur_pct, 45.0 + min(6.0, elapsed_boot * 0.2)))
+                        detail_now = f"Идёт инициализация · {elapsed_boot} с"
+
+                    progress_state["pct"] = cur_pct
+                    progress_state["last_emit"] = now_mono
+                    progress_state["stage"] = stage_now
+                    progress_state["detail"] = detail_now
+                    _set_warmup_status(self.model_key, "warming", cur_pct, stage_now, detail_now)
+
                 time.sleep(0.35)
 
         startup_done.set()
@@ -1557,12 +1649,15 @@ def upgrade_from_source(repo_url: str, branch: str = "main") -> dict[str, Any]:
             except Exception:
                 prev_sha = ""
             if new_sha != prev_sha:
+                deploy_env = os.environ.copy()
+                deploy_env.setdefault("ENABLE_GPU", "1")
                 p_dep = subprocess.run(
                     ["modal", "deploy", "modal_app.py"],
                     cwd=str(repo_dir),
                     capture_output=True,
                     text=True,
                     timeout=300,
+                    env=deploy_env,
                 )
                 backend_redeployed = p_dep.returncode == 0
                 if backend_redeployed:

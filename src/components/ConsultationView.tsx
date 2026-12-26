@@ -21,6 +21,136 @@ interface ConsultationViewProps {
   onBackToCatalog: () => void;
 }
 
+function formatElapsedClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function parseStreamStatus(raw: string): {
+  stage: string;
+  progress: number | null;
+  detail: string;
+  step: number | null;
+} {
+  const [leftPart, ...rest] = raw.split(' — ');
+  const detail = rest.join(' — ').trim();
+  const pctMatch = leftPart.match(/\((\d+(?:\.\d+)?)%\)/);
+  const progress = pctMatch ? Math.min(100, Math.max(0, Math.round(Number(pctMatch[1])))) : null;
+  const stage = leftPart.replace(/\s*\(\d+(?:\.\d+)?%\)\s*/, '').trim() || raw.trim();
+  const step =
+    progress == null
+      ? null
+      : progress < 10
+        ? 1
+        : progress < 45
+          ? 2
+          : progress < 80
+            ? 3
+            : 4;
+  return { stage, progress, detail, step };
+}
+
+function LiveStreamStatus({
+  statusText,
+  startedAtMs,
+}: {
+  statusText: string;
+  startedAtMs: number;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [stageChangedAtMs, setStageChangedAtMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setStageChangedAtMs(Date.now());
+  }, [statusText]);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const parsed = parseStreamStatus(statusText);
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  const stageAgeSec = Math.max(0, Math.floor((nowMs - stageChangedAtMs) / 1000));
+
+  const activityHint =
+    stageAgeSec >= 6
+      ? `процесс активен · ${stageAgeSec} с на этапе`
+      : 'процесс активен';
+
+  return (
+    <div className="mb-3.5 rounded-xl bg-[var(--bg-muted-panel)] border border-[var(--border-subtle)] px-3.5 py-3 space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)] shrink-0" />
+          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+            {parsed.stage}
+          </span>
+          {parsed.progress != null && (
+            <span className="text-[12px] font-mono tabular-nums font-semibold text-[var(--accent)] shrink-0">
+              {parsed.progress}%
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 text-[11.5px] font-mono tabular-nums text-[var(--text-muted)]">
+          {parsed.step != null && (
+            <span className="hidden sm:inline text-[var(--text-secondary)]">
+              Шаг {parsed.step}/4
+            </span>
+          )}
+          <span className="text-[var(--text-primary)]">{formatElapsedClock(elapsedSec)}</span>
+        </div>
+      </div>
+
+      {/* Animated Progress Bar */}
+      <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
+        {parsed.progress != null ? (
+          <div
+            className="h-full bg-[var(--accent)] warmup-bar-shimmer transition-all duration-700"
+            style={{ width: `${Math.max(8, parsed.progress)}%` }}
+          />
+        ) : (
+          <div className="h-full rounded-full bg-[var(--accent)] warmup-bar-indeterminate" />
+        )}
+      </div>
+
+      {/* Step Segments + Live Activity Detail */}
+      <div className="flex items-center justify-between gap-3 text-[11.5px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            aria-hidden="true"
+            className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse shrink-0"
+          />
+          <span className="truncate">
+            {parsed.detail ? `${parsed.detail} · ${activityHint}` : activityHint}
+          </span>
+        </div>
+
+        {parsed.step != null && (
+          <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+            {[1, 2, 3, 4].map((idx) => (
+              <span
+                key={idx}
+                className={`h-1 w-3.5 rounded-full transition-colors ${
+                  idx < parsed.step!
+                    ? 'bg-[var(--accent)]'
+                    : idx === parsed.step
+                      ? 'bg-[var(--accent)]/60 animate-pulse'
+                      : 'bg-[var(--border-subtle)]'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AssistantMessageCard({ message }: { message: ChatMessage }) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -85,10 +215,7 @@ function AssistantMessageCard({ message }: { message: ChatMessage }) {
 
       {/* Live Warmup / Stream Status */}
       {message.isStreaming && message.statusText && !message.text && (
-        <div className="mb-3 flex items-center gap-2 text-[13px] text-[var(--accent)]">
-          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-          <span>{message.statusText}</span>
-        </div>
+        <LiveStreamStatus statusText={message.statusText} startedAtMs={message.createdAt} />
       )}
 
       {/* Collapsible Clinical Reasoning */}

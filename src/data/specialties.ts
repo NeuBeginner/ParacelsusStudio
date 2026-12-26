@@ -30,8 +30,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     key: '26b',
-    label: 'Глубокое исследование',
-    shortLabel: 'Глубокое исследование',
+    label: 'Эксперт с ускорителем',
+    shortLabel: 'Эксперт с ускорителем',
     compute: 'GPU A100 · Максимальная глубина',
     supportsImages: true,
     supportsAudio: false,
@@ -70,8 +70,8 @@ export function resolveModelOption(
   if (opt.key === '26b') {
     return {
       ...opt,
-      label: 'Глубокое исследование',
-      shortLabel: 'Глубокое исследование',
+      label: 'Эксперт с ускорителем',
+      shortLabel: 'Эксперт с ускорителем',
       compute: '16 vCPU · 40 ГБ RAM (CPU)',
       description:
         'Максимальная клиническая глубина для разбора сложных случаев и снимков (CPU-режим).',
