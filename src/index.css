@@ -286,6 +286,34 @@
   opacity: 0.075;
 }
 
+@keyframes warmup-shimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.warmup-bar-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.warmup-bar-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 46%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  animation: warmup-shimmer 1.75s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

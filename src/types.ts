@@ -74,7 +74,10 @@ export interface WarmupStatus {
   stage: string;
   detail: string;
   gpu?: string;
+  started_at?: number;
   updated_at?: number;
+  step?: number;
+  total_steps?: number;
 }
 
 export interface ModelSettings {

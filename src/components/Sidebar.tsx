@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Check,
@@ -26,6 +26,67 @@ import type {
 } from '../types';
 import { ParacelsusMedallion } from './ParacelsusMedallion';
 import { ThemeSwitcher } from './ThemeSwitcher';
+
+const WARMUP_TOTAL_STEPS = 4;
+
+function getWarmupStepInfo(progress: number, isGpu: boolean, explicitStep?: number) {
+  const step =
+    explicitStep && explicitStep >= 1 && explicitStep <= WARMUP_TOTAL_STEPS
+      ? explicitStep
+      : progress < 10
+        ? 1
+        : progress < 45
+          ? 2
+          : progress < 80
+            ? 3
+            : 4;
+
+  const titles = isGpu
+    ? [
+        'Выделение контейнера / GPU',
+        'Проверка / загрузка весов',
+        'Загрузка весов в GPU / VRAM',
+        'Прогрев памяти / KV-кэш',
+      ]
+    : [
+        'Выделение контейнера / CPU',
+        'Проверка / загрузка весов',
+        'Загрузка весов в RAM',
+        'Прогрев памяти / KV-кэш',
+      ];
+
+  return {
+    step,
+    totalSteps: WARMUP_TOTAL_STEPS,
+    title: titles[step - 1],
+  };
+}
+
+function formatElapsedTimer(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatFreshness(secondsAgo: number): string {
+  const safe = Math.max(0, Math.floor(secondsAgo));
+  if (safe < 2) return 'только что';
+  if (safe < 60) return `${safe} с назад`;
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return rem > 0 ? `${mins} мин ${rem} с назад` : `${mins} мин назад`;
+}
+
+function compactDeviceBadge(rawLabel?: string, fallbackCompute?: string): string {
+  const src = (rawLabel || fallbackCompute || '').trim();
+  if (!src) return 'CPU';
+  if (/a100/i.test(src)) return 'GPU A100-80GB';
+  if (/\bl4\b/i.test(src)) return 'GPU L4';
+  if (/\bgpu\b/i.test(src)) return src;
+  if (/\bcpu\b/i.test(src)) return 'CPU';
+  return src;
+}
 
 interface SidebarProps {
   sessions: ConsultationSession[];
@@ -78,6 +139,8 @@ export function Sidebar({
 }: SidebarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionLogOpen, setVersionLogOpen] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
+  const fallbackStartRef = useRef<{ model: string; ts: number } | null>(null);
 
   const resolvedModels = MODEL_OPTIONS.map((opt) =>
     resolveModelOption(
@@ -93,6 +156,48 @@ export function Sidebar({
   const isWarming = warmupStatus?.state === 'warming';
   const isReady = warmupStatus?.state === 'ready';
   const isError = warmupStatus?.state === 'error';
+
+  useEffect(() => {
+    if (!isWarming) {
+      fallbackStartRef.current = null;
+      return;
+    }
+    if (!fallbackStartRef.current || fallbackStartRef.current.model !== settings.model) {
+      fallbackStartRef.current = { model: settings.model, ts: Date.now() / 1000 };
+    }
+    setNowSec(Date.now() / 1000);
+    const id = window.setInterval(() => {
+      setNowSec(Date.now() / 1000);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isWarming, settings.model]);
+
+  const warmupDeviceBadge = compactDeviceBadge(warmupStatus?.gpu, selectedModel.compute);
+  const isGpuWarmup = /\bgpu\b/i.test(warmupDeviceBadge);
+  const warmupStep = getWarmupStepInfo(
+    warmupStatus?.progress ?? 0,
+    isGpuWarmup,
+    warmupStatus?.step,
+  );
+  const warmupStartedAt =
+    warmupStatus?.started_at ??
+    fallbackStartRef.current?.ts ??
+    warmupStatus?.updated_at ??
+    nowSec;
+  const elapsedWarmupSec = isWarming ? Math.max(0, nowSec - warmupStartedAt) : 0;
+  const updatedAgoSec =
+    isWarming && warmupStatus?.updated_at ? Math.max(0, nowSec - warmupStatus.updated_at) : 0;
+  const isLongColdStartWait = isWarming && (warmupStatus?.progress ?? 0) < 10 && elapsedWarmupSec >= 60;
+  const rawDetail = (warmupStatus?.detail || '').trim();
+  const warmupDetailText = isLongColdStartWait
+    ? isGpuWarmup
+      ? 'Ожидание свободной карты в Modal — контейнер ещё не запущен'
+      : 'Ожидание запуска контейнера в Modal — ресурсы выделяются'
+    : !rawDetail
+      ? warmupStep.title
+      : rawDetail.length <= 28 && !rawDetail.toLowerCase().includes(warmupStep.title.toLowerCase())
+        ? `${warmupStep.title} · ${rawDetail}`
+        : rawDetail;
 
   const content = (
     <aside className="h-full w-[276px] bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col select-none">
@@ -252,16 +357,60 @@ export function Sidebar({
           </button>
 
           {isWarming && (
-            <div className="mt-2 px-2">
+            <div className="mt-2 px-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-medium text-[var(--text-primary)] whitespace-nowrap">
+                    Шаг {warmupStep.step}/{warmupStatus.total_steps || warmupStep.totalSteps}
+                  </span>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    ·
+                  </span>
+                  <span className="text-[var(--text-muted)] truncate">{warmupDeviceBadge}</span>
+                </div>
+                <span className="font-mono tabular-nums text-[var(--text-primary)] shrink-0">
+                  {formatElapsedTimer(elapsedWarmupSec)}
+                </span>
+              </div>
+
               <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
                 <div
-                  className="h-full bg-[var(--accent)] transition-all duration-300"
-                  style={{ width: `${Math.max(5, warmupStatus.progress)}%` }}
+                  className="h-full bg-[var(--accent)] warmup-bar-shimmer transition-all duration-500"
+                  style={{ width: `${Math.max(6, warmupStatus.progress)}%` }}
                 />
               </div>
-              {warmupStatus.detail && (
-                <div className="mt-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)] truncate">
-                  {warmupStatus.detail}
+
+              <div
+                className="grid grid-cols-4 gap-1"
+                aria-label={`Этап прогрева ${warmupStep.step} из ${warmupStep.totalSteps}: ${warmupStep.title}`}
+              >
+                {[1, 2, 3, 4].map((idx) => (
+                  <div
+                    key={idx}
+                    className={`h-[2.5px] rounded-full transition-colors ${
+                      idx < warmupStep.step
+                        ? 'bg-[var(--accent)]'
+                        : idx === warmupStep.step
+                          ? 'bg-[var(--accent)]/60 animate-pulse'
+                          : 'bg-[var(--border-subtle)]'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <div
+                className={`text-[11px] leading-snug ${
+                  isLongColdStartWait
+                    ? 'text-[var(--accent-soft-text)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {warmupDetailText}
+              </div>
+
+              {warmupStatus.updated_at && (
+                <div className="text-[10.5px] font-mono tabular-nums text-[var(--text-muted)]/85">
+                  Обновлено {formatFreshness(updatedAgoSec)}
                 </div>
               )}
             </div>

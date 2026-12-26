@@ -62,6 +62,107 @@ def _is_stale_cpu_entry(model_key: str, data: dict[str, Any] | None) -> bool:
     )
 
 
+def _default_compute_label(model_key: str) -> str:
+    """Return expected compute hardware label for a model key."""
+    key = str(model_key or "").lower()
+    if key == "e4b" and ENABLE_GPU:
+        return "GPU L4"
+    if key == "26b" and ENABLE_GPU:
+        return "GPU A100-80GB"
+    if key in ("26b-cpu", "26b"):
+        return "CPU / RAM (16 vCPU)"
+    return "CPU / RAM (8 vCPU)"
+
+
+def _warmup_step_for_progress(progress: float) -> tuple[int, int]:
+    """Map warmup progress percentage to a 4-step lifecycle indicator."""
+    if progress < 10:
+        return 1, 4
+    if progress < 45:
+        return 2, 4
+    if progress < 80:
+        return 3, 4
+    return 4, 4
+
+
+def _build_warmup_payload(
+    model_key: str,
+    state: str,
+    progress: float,
+    stage: str,
+    detail: str,
+    prev: Any,
+    extra: dict[str, Any],
+) -> dict[str, Any]:
+    """Build normalized warmup payload with preserved started_at, step info, and monotonic progress."""
+    now = time.time()
+    pct = max(0, min(100, round(float(progress))))
+    prev_dict = prev if isinstance(prev, dict) and not _is_stale_cpu_entry(model_key, prev) else {}
+    prev_state = prev_dict.get("state")
+    prev_updated = float(prev_dict.get("updated_at") or 0)
+    prev_fresh_warming = prev_state == "warming" and (now - prev_updated) < 480
+
+    # Preserve started_at across steps of the same warming run; initialize on entering warming
+    if state == "warming":
+        if prev_fresh_warming:
+            started_at = float(prev_dict.get("started_at") or prev_updated or now)
+        else:
+            started_at = float(extra.get("started_at") or now)
+    elif state in ("ready", "error"):
+        started_at = float(
+            extra.get("started_at") or prev_dict.get("started_at") or prev_updated or now
+        )
+    else:
+        started_at = None
+
+    # Never roll progress backwards during an active warming run (e.g. delayed 6% over 12%/52%/90%)
+    if state == "warming" and prev_fresh_warming:
+        prev_pct = int(prev_dict.get("progress") or 0)
+        if pct < prev_pct:
+            merged = dict(prev_dict)
+            merged["model"] = model_key
+            merged["state"] = "warming"
+            merged["started_at"] = started_at
+            merged["updated_at"] = max(prev_updated, now)
+            if extra.get("call_id") and not merged.get("call_id"):
+                merged["call_id"] = extra["call_id"]
+            if not merged.get("gpu"):
+                merged["gpu"] = extra.get("gpu") or _default_compute_label(model_key)
+            step, total_steps = _warmup_step_for_progress(merged.get("progress", prev_pct))
+            merged["step"] = step
+            merged["total_steps"] = total_steps
+            return merged
+
+    step, total_steps = _warmup_step_for_progress(pct)
+    payload: dict[str, Any] = {
+        "model": model_key,
+        "state": state,
+        "progress": pct,
+        "stage": stage,
+        "detail": detail,
+        "updated_at": now,
+        "gpu": extra.get("gpu") or prev_dict.get("gpu") or _default_compute_label(model_key),
+    }
+    if started_at is not None:
+        payload["started_at"] = started_at
+    if state in ("warming", "ready"):
+        payload["step"] = step
+        payload["total_steps"] = total_steps
+
+    if (
+        state == "warming"
+        and "call_id" not in extra
+        and prev_fresh_warming
+        and prev_dict.get("call_id")
+    ):
+        payload["call_id"] = prev_dict["call_id"]
+
+    payload.update(extra)
+    if state == "warming" and started_at is not None:
+        payload["started_at"] = started_at
+    return payload
+
+
 def _set_warmup_status(
     model_key: str,
     state: str,
@@ -73,23 +174,7 @@ def _set_warmup_status(
     """Safely publish container warmup progress into shared modal.Dict."""
     try:
         prev = warmup_dict.get(model_key) or {}
-        payload: dict[str, Any] = {
-            "model": model_key,
-            "state": state,
-            "progress": max(0, min(100, round(float(progress)))),
-            "stage": stage,
-            "detail": detail,
-            "updated_at": time.time(),
-        }
-        if (
-            state == "warming"
-            and "call_id" not in extra
-            and prev.get("state") == "warming"
-            and not _is_stale_cpu_entry(model_key, prev)
-            and prev.get("call_id")
-        ):
-            payload["call_id"] = prev["call_id"]
-        payload.update(extra)
+        payload = _build_warmup_payload(model_key, state, progress, stage, detail, prev, extra)
         warmup_dict[model_key] = payload
     except Exception as exc:
         print(f"[warmup_dict] update warning: {exc}", flush=True)
@@ -104,30 +189,14 @@ async def _aset_warmup_status(
     **extra: Any,
 ) -> dict[str, Any]:
     """Async variant of _set_warmup_status for FastAPI routes to avoid Modal AsyncUsageWarning."""
-    payload: dict[str, Any] = {
-        "model": model_key,
-        "state": state,
-        "progress": max(0, min(100, round(float(progress)))),
-        "stage": stage,
-        "detail": detail,
-        "updated_at": time.time(),
-    }
     try:
         prev = await warmup_dict.get.aio(model_key) or {}
-        if (
-            state == "warming"
-            and "call_id" not in extra
-            and prev.get("state") == "warming"
-            and not _is_stale_cpu_entry(model_key, prev)
-            and prev.get("call_id")
-        ):
-            payload["call_id"] = prev["call_id"]
-        payload.update(extra)
+        payload = _build_warmup_payload(model_key, state, progress, stage, detail, prev, extra)
         await warmup_dict.put.aio(model_key, payload)
+        return payload
     except Exception as exc:
-        payload.update(extra)
         print(f"[warmup_dict] async update warning: {exc}", flush=True)
-    return payload
+        return _build_warmup_payload(model_key, state, progress, stage, detail, {}, extra)
 
 
 def _make_tqdm_progress_cls(
@@ -1572,7 +1641,7 @@ def web_app():
                     pass
                 existing = {}
             age = time.time() - float(existing.get("updated_at") or 0)
-            already_warming = existing.get("state") == "warming" and age < 480 and existing.get("call_id")
+            already_warming = existing.get("state") == "warming" and age < 480
             if not already_warming:
                 worker = _get_worker(eff_key)
                 call = await worker.health.spawn.aio()
@@ -1588,14 +1657,16 @@ def web_app():
                         gpu=gpu_name,
                     )
                 except TimeoutError:
-                    await _aset_warmup_status(
-                        eff_key,
-                        "warming",
-                        8,
-                        "Запуск ассистента...",
-                        "Ожидание готовности контейнера",
-                        call_id=call.object_id,
-                    )
+                    latest = await warmup_dict.get.aio(eff_key) or {}
+                    if latest.get("state") != "ready":
+                        await _aset_warmup_status(
+                            eff_key,
+                            "warming",
+                            8,
+                            "Запуск ассистента...",
+                            "Ожидание готовности контейнера",
+                            call_id=call.object_id,
+                        )
         except Exception as exc:
             print(f"[Upgrade] warmup check warning: {exc}", flush=True)
 
@@ -1792,16 +1863,25 @@ def web_app():
 
         if existing and existing.get("state") == "warming":
             age = time.time() - float(existing.get("updated_at") or 0)
-            if age < 480 and existing.get("call_id"):
-                return existing
+            if age < 480:
+                enriched = dict(existing)
+                if not enriched.get("started_at"):
+                    enriched["started_at"] = float(enriched.get("updated_at") or time.time())
+                if not enriched.get("gpu"):
+                    enriched["gpu"] = _default_compute_label(eff_key)
+                step, total_steps = _warmup_step_for_progress(float(enriched.get("progress") or 0))
+                enriched.setdefault("step", step)
+                enriched.setdefault("total_steps", total_steps)
+                return enriched
 
         await _aset_warmup_status(
             eff_key,
             "warming",
             4,
-            "Пробуждение ассистента...",
+            "Выделение контейнера...",
             "Подготовка ресурсов",
             call_id="",
+            gpu=_default_compute_label(eff_key),
         )
         worker = _get_worker(eff_key)
         call = await worker.health.spawn.aio()
@@ -1818,13 +1898,22 @@ def web_app():
                 eff_key, "error", 0, "Ошибка запуска", str(exc)[:240]
             )
 
+        # If worker already finished or progressed past 6% during the 1.5s check, preserve that state
+        try:
+            latest = await warmup_dict.get.aio(eff_key)
+        except Exception:
+            latest = None
+        if isinstance(latest, dict) and latest.get("state") == "ready" and not _is_stale_cpu_entry(eff_key, latest):
+            return dict(latest)
+
         return await _aset_warmup_status(
             eff_key,
             "warming",
             6,
-            "Пробуждение ассистента...",
-            "Ожидание старта ассистента",
+            "Выделение контейнера...",
+            "Ожидание старта контейнера",
             call_id=call.object_id,
+            gpu=_default_compute_label(eff_key),
         )
 
     @api.get("/api/warmup/status")
@@ -1852,11 +1941,13 @@ def web_app():
                 "progress": 0,
                 "stage": "Ассистент в ожидании",
                 "detail": "",
+                "gpu": _default_compute_label(eff_key),
             }
 
         call_id = data.get("call_id")
         if data.get("state") == "warming":
-            age = time.time() - float(data.get("updated_at") or 0)
+            now = time.time()
+            age = now - float(data.get("updated_at") or 0)
             if call_id:
                 try:
                     fc = modal.FunctionCall.from_id(call_id)
@@ -1896,6 +1987,20 @@ def web_app():
                 return await _aset_warmup_status(
                     eff_key, "idle", 0, "Ассистент в ожидании", ""
                 )
+
+            started_at = float(data.get("started_at") or data.get("updated_at") or now)
+            data["started_at"] = started_at
+            if not data.get("gpu"):
+                data["gpu"] = _default_compute_label(eff_key)
+            pct = float(data.get("progress") or 0)
+            step, total_steps = _warmup_step_for_progress(pct)
+            data["step"] = int(data.get("step") or step)
+            data["total_steps"] = int(data.get("total_steps") or total_steps)
+            if pct < 10 and (now - started_at) >= 60:
+                if eff_key in ("e4b", "26b") and ENABLE_GPU:
+                    data["detail"] = "Ожидание свободной карты в Modal — контейнер ещё не запущен"
+                else:
+                    data["detail"] = "Ожидание запуска контейнера в Modal — ресурсы выделяются"
 
         return data
 
