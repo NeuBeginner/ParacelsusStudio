@@ -142,6 +142,107 @@ export interface ActivePcmSession {
   cancel: () => Promise<void>;
 }
 
+function stripDefaultLabelPrefix(label: string): string {
+  const trimmed = label.trim();
+  const dashIdx = trimmed.indexOf(' - ');
+  if (dashIdx !== -1) {
+    return trimmed.slice(dashIdx + 3).trim();
+  }
+  const emDashIdx = trimmed.indexOf(' — ');
+  if (emDashIdx !== -1) {
+    return trimmed.slice(emDashIdx + 3).trim();
+  }
+  return trimmed;
+}
+
+async function resolvePhysicalDeviceId(requestedDeviceId?: string): Promise<string | undefined> {
+  const req = (requestedDeviceId || '').trim();
+  if (req && req !== 'default' && req !== 'communications') {
+    return req;
+  }
+
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.enumerateDevices !== 'function'
+  ) {
+    return req || undefined;
+  }
+
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const inputs = devices.filter((d) => d.kind === 'audioinput');
+    const physical = inputs.filter(
+      (d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications',
+    );
+    if (physical.length === 0) {
+      return req || undefined;
+    }
+
+    const defaultEntry = inputs.find((d) => d.deviceId === 'default');
+    if (defaultEntry) {
+      const rawDefaultLabel = defaultEntry.label?.trim() || '';
+      const strippedDefaultLabel = stripDefaultLabelPrefix(rawDefaultLabel).toLowerCase();
+
+      // 1. Primary match: exact or suffix label match against physical devices
+      if (strippedDefaultLabel) {
+        const exactMatch = physical.find(
+          (d) => d.label.trim().toLowerCase() === strippedDefaultLabel,
+        );
+        if (exactMatch) return exactMatch.deviceId;
+
+        const rawLower = rawDefaultLabel.toLowerCase();
+        const suffixMatch = physical.find((d) => {
+          const lbl = d.label.trim().toLowerCase();
+          return Boolean(lbl) && (rawLower.endsWith(lbl) || lbl.includes(strippedDefaultLabel));
+        });
+        if (suffixMatch) return suffixMatch.deviceId;
+      }
+
+      // 2. Secondary match: same hardware groupId as the system default entry
+      if (defaultEntry.groupId) {
+        const groupMatch = physical.find((d) => d.groupId === defaultEntry.groupId);
+        if (groupMatch) return groupMatch.deviceId;
+      }
+    }
+
+    return req === 'default' ? 'default' : undefined;
+  } catch {
+    return req || undefined;
+  }
+}
+
+async function openExactDeviceStream(
+  targetDeviceId: string,
+  baseAudioConstraints: MediaTrackConstraints,
+): Promise<MediaStream | null> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...baseAudioConstraints,
+        deviceId: { exact: targetDeviceId },
+      },
+    });
+  } catch (err) {
+    const name = (err as DOMException)?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      throw err;
+    }
+    // Retry with exact deviceId alone if browser rejected audio processing constraints
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { deviceId: { exact: targetDeviceId } },
+      });
+    } catch (err2) {
+      const name2 = (err2 as DOMException)?.name || '';
+      if (name2 === 'NotAllowedError' || name2 === 'PermissionDeniedError') {
+        throw err2;
+      }
+      return null;
+    }
+  }
+}
+
 async function openMicStream(deviceId?: string): Promise<MediaStream> {
   const baseAudioConstraints: MediaTrackConstraints = {
     echoCancellation: false,
@@ -149,42 +250,45 @@ async function openMicStream(deviceId?: string): Promise<MediaStream> {
     autoGainControl: true,
   };
 
-  if (deviceId && deviceId !== 'default') {
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...baseAudioConstraints,
-          deviceId: { exact: deviceId },
-        },
-      });
-    } catch (err) {
-      const name = (err as DOMException)?.name || '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        throw err;
-      }
-      // Device might have changed or constraints rejected — fall back to ideal deviceId
-      try {
-        return await navigator.mediaDevices.getUserMedia({
-          audio: { deviceId: { ideal: deviceId } },
-        });
-      } catch (err2) {
-        const name2 = (err2 as DOMException)?.name || '';
-        if (name2 === 'NotAllowedError' || name2 === 'PermissionDeniedError') {
-          throw err2;
-        }
-      }
+  const resolvedId = await resolvePhysicalDeviceId(deviceId);
+  if (resolvedId) {
+    const exactStream = await openExactDeviceStream(resolvedId, baseAudioConstraints);
+    if (exactStream) {
+      return exactStream;
     }
   }
 
+  let fallbackStream: MediaStream;
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints });
+    fallbackStream = await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints });
   } catch (err) {
     const name = (err as DOMException)?.name || '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
       throw err;
     }
-    return navigator.mediaDevices.getUserMedia({ audio: true });
+    fallbackStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   }
+
+  // First-time permission grant: labels are now unlocked, so re-resolve default physical mic
+  if (!resolvedId || resolvedId === 'default') {
+    const postGrantPhysicalId = await resolvePhysicalDeviceId(deviceId);
+    const currentTrackId = fallbackStream.getAudioTracks()[0]?.getSettings?.().deviceId || '';
+    if (
+      postGrantPhysicalId &&
+      postGrantPhysicalId !== 'default' &&
+      postGrantPhysicalId !== 'communications' &&
+      postGrantPhysicalId !== currentTrackId
+    ) {
+      fallbackStream.getTracks().forEach((t) => t.stop());
+      const swapped = await openExactDeviceStream(postGrantPhysicalId, baseAudioConstraints);
+      if (swapped) {
+        return swapped;
+      }
+      return navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints });
+    }
+  }
+
+  return fallbackStream;
 }
 
 export async function startPcmRecording(options: {
